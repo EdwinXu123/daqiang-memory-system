@@ -12,10 +12,11 @@ const DATA_DIR = path.join(__dirname, "..", "..", "data");
 /** 北京时间时区偏移（毫秒） */
 const CST_OFFSET = 8 * 60 * 60 * 1000;
 
-/** 返回北京时间 ISO 字符串（含 +08:00 时区标识） */
+/** 返回北京时间字符串（格式：YYYY-MM-DD HH:mm:ss.SSS，无时区后缀） */
 function cstISO(): string {
-  const now = Date.now();
-  return new Date(now + CST_OFFSET).toISOString().replace("Z", "+08:00");
+  const now = new Date(Date.now() + CST_OFFSET);
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+  return `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}.${pad(now.getUTCMilliseconds(), 3)}`;
 }
 
 /** 返回北京时间日期 YYYYMMDD（用于文件名） */
