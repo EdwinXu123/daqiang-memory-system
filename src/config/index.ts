@@ -1,0 +1,161 @@
+/**
+ * 配置文件
+ */
+
+import * as path from "path";
+import * as fs from "fs";
+import * as dotenv from "dotenv";
+
+function getEnvPath(): string {
+  return path.join(__dirname, "..", "..", ".env");
+}
+
+function reloadDotEnv(): void {
+  const envPath = getEnvPath();
+  if (fs.existsSync(envPath)) {
+    dotenv.config({ path: envPath, override: true });
+  }
+}
+
+// 相对于 dist/config/ 的 data 目录路径
+const DATA_DIR = path.join(__dirname, "..", "..", "data", "raw_fragments.lance");
+const ARCHIVE_DIR = path.join(__dirname, "..", "..", "archive");
+const MEMORY_MD_PATH = path.join(__dirname, "..", "..", "DREAM_MEMORY.md");
+
+export interface Config {
+  embedding: {
+    provider: "openai";
+    model: string;
+    baseURL: string;
+    dimension: number;
+  };
+  retrieval: {
+    topK: number;
+    vectorWeight: number;
+    keywordWeight: number;
+    mmrLambda: number;
+    useBM25?: boolean;
+  };
+  dreaming: {
+    scheduledMode: "on" | "off";
+    maxMemoryLines: number;
+    scheduledHour: number;
+  };
+  storage: {
+    dataDir: string;
+    archiveDir: string;
+    memoryMdPath: string;
+    lockFilePath: string;
+  };
+  llm: {
+    provider: "openclaw";
+    model: string;
+    baseURL: string;
+  };
+}
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseMode(value: string | undefined): "on" | "off" {
+  return value === "off" ? "off" : "on";
+}
+
+function buildDefaultConfig(): Config {
+  const scheduledMode = parseMode(process.env.DREAM_SCHEDULED_MODE);
+  const scheduledHour = Math.min(23, Math.max(0, parsePositiveInt(process.env.DREAM_SCHEDULED_HOUR, 3)));
+  const lockFilePath = path.join(path.dirname(DATA_DIR), ".dream_process.lock");
+
+  return {
+    embedding: {
+      provider: "openai",
+      model: "bge-m3-mlx-4bit",
+      baseURL: "http://localhost:8000/v1",
+      dimension: 1024
+    },
+    retrieval: {
+      topK: 10,
+      vectorWeight: 0.7,
+      keywordWeight: 0.3,
+      mmrLambda: 0.5,
+      useBM25: true
+    },
+    dreaming: {
+      scheduledMode,
+      maxMemoryLines: 200,
+      scheduledHour
+    },
+    storage: {
+      dataDir: DATA_DIR,
+      archiveDir: ARCHIVE_DIR,
+      memoryMdPath: MEMORY_MD_PATH,
+      lockFilePath
+    },
+    llm: {
+      provider: "openclaw",
+      model: "minimax/MiniMax-M2.7",
+      baseURL: "http://localhost:18792"
+    }
+  };
+}
+
+const DEFAULT_CONFIG: Config = buildDefaultConfig();
+
+/**
+ * 加载配置（支持从文件覆盖默认配置）
+ */
+export function loadConfig(): Config {
+  reloadDotEnv();
+  const baseConfig = buildDefaultConfig();
+  const configPaths = [
+    path.join(process.env.USERPROFILE || process.env.HOME || '', '.openclaw', 'memory-config.json'),
+    path.join(__dirname, '..', '..', 'memory-config.json'),
+  ];
+
+  for (const configPath of configPaths) {
+    if (fs.existsSync(configPath)) {
+      try {
+        const content = fs.readFileSync(configPath, 'utf-8');
+        const userConfig = JSON.parse(content);
+        const merged = deepMerge(baseConfig, userConfig);
+        console.log(`[Config] 从文件加载配置: ${configPath}`);
+        console.log(`[Config] Dreaming 配置: scheduledMode=${merged.dreaming.scheduledMode}, scheduledHour=${merged.dreaming.scheduledHour}`);
+        return merged;
+      } catch (e) {
+        console.warn(`[Config] 加载配置文件失败(${configPath}):, ${(e as Error).message}，使用默认配置`);
+      }
+    }
+  }
+
+  console.log(`[Config] 使用环境默认配置: scheduledMode=${baseConfig.dreaming.scheduledMode}, scheduledHour=${baseConfig.dreaming.scheduledHour}`);
+  return baseConfig;
+}
+
+/**
+ * 深度合并两个对象（userConfig 覆盖 DEFAULT_CONFIG）
+ */
+function deepMerge(target: any, source: any): any {
+  if (source === null || source === undefined) return target;
+  if (typeof source !== 'object' || Array.isArray(source)) return source;
+
+  const result = { ...target };
+  for (const key of Object.keys(source)) {
+    if (typeof source[key] === 'object' && source[key] !== null && !Array.isArray(source[key])) {
+      result[key] = deepMerge(target[key] || {}, source[key]);
+    } else {
+      result[key] = source[key];
+    }
+  }
+  return result;
+}
+
+/**
+ * 获取配置
+ */
+export function getConfig(): Config {
+  return loadConfig();
+}
+
+export { DEFAULT_CONFIG };

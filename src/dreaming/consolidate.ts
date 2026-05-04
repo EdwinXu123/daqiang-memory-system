@@ -1,0 +1,610 @@
+/**
+ * 整合模块 - 做梦整理的核心
+ * 
+ * 职责：
+ * 1. 摘要碎片（Fragment → Memory）
+ * 2. 合并相似记忆（带去重）
+ * 3. 矛盾检测与解决
+ * 4. 评分
+ */
+
+import { Fragment } from "../data/fragments";
+import { Memory } from "../data/memory";
+import { DREAM_PROMPTS } from "./prompts";
+import type { EmbeddingService } from "../embedding";
+import { cosineSimilarity } from "../embedding";
+import { DreamEventLogger } from "../utils/event-logger";
+
+export interface LLMClient {
+  complete(prompt: string, operation?: string): Promise<string>;
+}
+
+export interface MemoryEntry {
+  content: string;
+  tags?: string[];
+  sourceIds?: string[];
+}
+
+export interface ConflictResolution {
+  entry1: string;
+  entry2: string;
+  resolution: "keep_first" | "keep_second" | "merge" | "delete_both";
+  winner?: string;
+}
+
+/**
+ * 解析 LLM 返回的 JSON 记忆条目
+ */
+interface ParseResult {
+  entries?: MemoryEntry[];
+  conflicts?: ConflictResolution[];
+  unchanged?: string[];
+  scores?: Record<string, number>;
+}
+
+/**
+ * 解析 LLM 返回的 JSON 条目
+ * 
+ * 2026-05-02 重构：加入冲突处理和支持 ConflictResolution 
+ */
+interface ConflictResult {
+  conflicts?: ConflictResolution[];
+  unchanged?: string[];
+}
+
+/**
+ * 记忆整合服务
+ * 处理碎片整理、合并、矛盾检测、评分
+ */
+export class DreamingService {
+
+  constructor(
+    private llm: LLMClient,
+    private embeddingService?: EmbeddingService,
+    private eventLogger?: DreamEventLogger
+  ) {}
+
+  /** 包装 llm.complete() 并记录事件日志 */
+  private async llmComplete(prompt: string, operation: string): Promise<string> {
+    const start = Date.now();
+    const response = await this.llm.complete(prompt, operation);
+    const duration = Date.now() - start;
+    this.eventLogger?.llmCall(operation, duration, `prompt_len=${prompt.length}`);
+    return response;
+  }
+
+  /**
+   * 整合碎片和现有记忆
+   */
+  async consolidate(fragments: Fragment[], memories: Memory[]): Promise<Memory[]> {
+    if (fragments.length === 0 && memories.length === 0) {
+      return [];
+    }
+
+    const batchId = Date.now();
+    this.eventLogger?.consolidateStart(batchId, fragments.length);
+
+    // 1. 摘要碎片
+    const t1 = Date.now();
+    const summarizedFragments = await this.summarizeFragments(fragments);
+    this.eventLogger?.consolidateStep("summarize", Date.now() - t1, `input=${fragments.length} → output=${summarizedFragments.length}`);
+
+    // 2. 新摘要之间去重合并（不传全量 L2，避免上下文爆炸）
+    //    旧 L2 的去重由 dreamloop 的 content 检查负责
+    const t2 = Date.now();
+    const mergedMemories = await this.mergeMemories(summarizedFragments);
+    this.eventLogger?.consolidateStep("merge", Date.now() - t2, `input=${summarizedFragments.length} → output=${mergedMemories.length}`);
+
+    // 3. 矛盾检测（只检新合并的记忆，不相干的旧 L2 不会矛盾）
+    const t3 = Date.now();
+    const resolved = await this.resolveContradictions(mergedMemories);
+    this.eventLogger?.consolidateStep("contradiction", Date.now() - t3, `input=${mergedMemories.length} → output=${resolved.length}`);
+
+    // 4. 去重（先于评分，只看 embedding，不看分）
+    const t4 = Date.now();
+    const deduplicated = this.deduplicateMemories(resolved);
+    this.eventLogger?.consolidateStep("dedup", Date.now() - t4, `input=${resolved.length} → output=${deduplicated.length}`);
+
+    // 5. 评分
+    const t5 = Date.now();
+    const scored = await this.scoreMemories(deduplicated);
+    this.eventLogger?.consolidateStep("score", Date.now() - t5, `input=${deduplicated.length} → output=${scored.length}`);
+
+    this.eventLogger?.consolidateEnd(batchId, summarizedFragments.length, scored.length, Date.now() - t1);
+
+    return scored;
+  }
+
+  /**
+   * 去重：移除内容相似度过高的记忆，保留先出现的
+   * 2026-05-02 改为在评分前执行，不看分，按原序保留
+   */
+  private deduplicateMemories(memories: Memory[]): Memory[] {
+    if (memories.length === 0) return [];
+
+    const toKeep: Memory[] = [];
+
+    for (const mem of memories) {
+      let isDuplicate = false;
+      for (const kept of toKeep) {
+        if (
+          kept.content !== mem.content &&
+          mem.embedding &&
+          kept.embedding &&
+          mem.embedding.length > 0 &&
+          kept.embedding.length > 0 &&
+          mem.embedding.some(v => v !== 0) &&
+          kept.embedding.some(v => v !== 0)
+        ) {
+          const sim = cosineSimilarity(mem.embedding, kept.embedding);
+          if (sim > 0.85) {
+            isDuplicate = true;
+            break;
+          }
+        }
+      }
+      if (!isDuplicate) {
+        toKeep.push(mem);
+      }
+    }
+
+    return toKeep;
+  }
+
+  /**
+   * 摘要碎片 - 将对话碎片整理成记忆条目
+   * 2026-05-02 优化：每个碎片前加 [时间] [来源] 前缀，不同来源互不干扰
+   */
+  private async summarizeFragments(fragments: Fragment[]): Promise<Memory[]> {
+    if (fragments.length === 0) {
+      return [];
+    }
+
+    // 每条碎片标上时间+来源，不相关对话自然分开
+    const fragmentTexts = fragments.map(f => {
+      const time = new Date(f.timestamp).toLocaleString('zh-CN', { hour12: false });
+      const from = f.from || '未知';
+      return `[${time}] [${from}] ${f.content}`;
+    });
+    const prompt = DREAM_PROMPTS.summarize
+      .replace("{fragments}", fragmentTexts.join("\n---\n"));
+
+    const response = await this.llmComplete(prompt, "summarize");
+    const entries = this.parseMemoryEntries(response, fragments.map(f => f.id));
+
+    const newContents = entries.map(e => e.content);
+    let embeddings: number[][] = [];
+    if (this.embeddingService) {
+      try {
+        embeddings = await this.embeddingService.embedBatch(newContents, 10, 500);
+      } catch {
+        embeddings = newContents.map(() => new Array(1024).fill(0));
+      }
+    } else {
+      embeddings = newContents.map(() => new Array(1024).fill(0));
+    }
+
+    const results: Memory[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      results.push({
+        id: crypto.randomUUID(),
+        content: e.content,
+        embedding: embeddings[i] || new Array(1024).fill(0),
+        score: 4,  // 初始基础分，后面 scoreMemories() 会覆盖
+        tags: e.tags || [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        sourceFragments: fragments.map(f => f.id).slice(0, 10)
+      });
+    }
+
+    return results;
+  }
+
+  /**
+   * 合并相似记忆（永远一次性处理，不再分批）
+   * 2026-05-02 重构：用 embedding cosine 匹配替代 substring 匹配
+   */
+  private async mergeMemories(memories: Memory[]): Promise<Memory[]> {
+    if (memories.length === 0) {
+      return [];
+    }
+
+    const prompt = DREAM_PROMPTS.merge
+      .replace("{memories}", memories.map(m => m.content).join("\n---\n"));
+
+    const response = await this.llmComplete(prompt, "merge");
+    const entries = this.parseMemoryEntries(response, []);
+
+    // 先确保输入记忆都有 embedding
+    const ensuredMemories = await this.ensureEmbeddings(memories);
+
+    const results: Memory[] = [];
+    const used = new Set<number>();  // 已匹配的输入索引
+
+    for (const e of entries) {
+      // 对所有输入记忆做 cosine 相似度匹配
+      let bestIdx = -1;
+      let bestSim = 0;
+      for (let i = 0; i < ensuredMemories.length; i++) {
+        if (used.has(i)) continue;
+        const inputContent = ensuredMemories[i].content;
+
+        // 先做精确匹配（快查）
+        if (e.content.trim() === inputContent.trim()) {
+          bestIdx = i;
+          bestSim = 1;
+          break;
+        }
+
+        // embedding 相似度匹配
+        if (this.embeddingService && e.content) {
+          const inputEmb = ensuredMemories[i].embedding;
+          if (inputEmb && inputEmb.some(v => v !== 0)) {
+            try {
+              const eEmb = await this.embeddingService.embed(e.content);
+              const sim = cosineSimilarity(eEmb, inputEmb);
+              if (sim > bestSim) {
+                bestSim = sim;
+                bestIdx = i;
+              }
+            } catch {
+              // embed 失败，跳过
+            }
+          }
+        }
+      }
+
+      if (bestIdx === -1 || bestSim < 0.25) {
+        // 全新条目 → 生成 embedding 并添加
+        let embedding = new Array(1024).fill(0);
+        if (this.embeddingService && e.content) {
+          try {
+            embedding = await this.embeddingService.embed(e.content);
+          } catch { /* 保持全零 */ }
+        }
+        results.push({
+          id: crypto.randomUUID(),
+          content: e.content,
+          embedding,
+          score: 4,
+          tags: e.tags || [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          sourceFragments: e.sourceIds || []
+        });
+        continue;
+      }
+
+      used.add(bestIdx);
+      const matched = ensuredMemories[bestIdx];
+      const isExactMatch = bestSim >= 0.99;
+
+      if (isExactMatch) {
+        // 内容完全相同 → 保留旧数据
+        results.push({
+          id: matched.id,
+          content: matched.content,
+          embedding: matched.embedding,
+          score: matched.score,
+          tags: e.tags || matched.tags || [],
+          createdAt: matched.createdAt,
+          updatedAt: Date.now(),
+          sourceFragments: [
+            ...new Set([...(e.sourceIds || []), ...(matched.sourceFragments || [])])
+          ]
+        });
+      } else {
+        // 高度相似但内容有改动（合并了）→ 新 embedding，保留评分
+        let newEmb = new Array(1024).fill(0);
+        if (this.embeddingService && e.content) {
+          try {
+            newEmb = await this.embeddingService.embed(e.content);
+          } catch {
+            newEmb = matched.embedding;
+          }
+        }
+        results.push({
+          id: crypto.randomUUID(),
+          content: e.content,
+          embedding: newEmb,
+          score: matched.score,
+          tags: e.tags || matched.tags || [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          sourceFragments: [
+            ...new Set([...(e.sourceIds || []), ...(matched.sourceFragments || [])])
+          ]
+        });
+      }
+    }
+
+    // 保留未被匹配到的输入记忆（LLM 省略的）
+    for (let i = 0; i < ensuredMemories.length; i++) {
+      if (!used.has(i)) {
+        results.push(ensuredMemories[i]);
+      }
+    }
+
+    return results;
+  }
+
+  /**
+   * 确保记忆都有 embedding
+   */
+  private async ensureEmbeddings(memories: Memory[]): Promise<Memory[]> {
+    const needsEmbed = memories.filter(m => !m.embedding || m.embedding.every(v => v === 0));
+    if (needsEmbed.length === 0) return memories;
+
+    const contents = needsEmbed.map(m => m.content);
+    let embeds: number[][] = [];
+    if (this.embeddingService) {
+      try {
+        embeds = await this.embeddingService.embedBatch(contents, 10, 500);
+      } catch {
+        embeds = contents.map(() => new Array(1024).fill(0));
+      }
+    } else {
+      embeds = contents.map(() => new Array(1024).fill(0));
+    }
+
+    return memories.map(m => {
+      if (!m.embedding || m.embedding.every(v => v === 0)) {
+        const idx = needsEmbed.indexOf(m);
+        return { ...m, embedding: embeds[idx] || new Array(1024).fill(0) };
+      }
+      return m;
+    });
+  }
+
+  /**
+   * 矛盾检测与解决
+   * 2026-05-02 重构：用编号索引匹配替代文本匹配，区分过时/冲突
+   */
+  private async resolveContradictions(memories: Memory[]): Promise<Memory[]> {
+    if (memories.length < 2) {
+      return memories;
+    }
+
+    const numberedText = memories.map((m, i) => `[${i}] ${m.content}`).join("\n---\n");
+    const prompt = DREAM_PROMPTS.contradiction
+      .replace("{memories}", numberedText);
+
+    const response = await this.llmComplete(prompt, "contradiction");
+    const result = this.applyContradictionResolution(memories, response);
+
+    // 矛盾处理后重新生成 embedding（content 可能变了）
+    return this.ensureEmbeddings(result);
+  }
+
+  /**
+   * 应用矛盾解析结果（用 LLM 返回的 index 直接索引，不依赖文本匹配）
+   */
+  private applyContradictionResolution(memories: Memory[], response: string): Memory[] {
+    const parsed = this.parseJson<{
+      contradictions: { index1: number; index2: number; resolution: string; reason?: string }[];
+      removed: number[];
+      retained: number[];
+    }>(response);
+
+    if (!parsed) {
+      return memories;
+    }
+
+    const toRemove = new Set<number>();
+
+    // 优先用 contradictions 数组处理
+    if (parsed.contradictions && parsed.contradictions.length > 0) {
+      for (const c of parsed.contradictions) {
+        if (!Number.isFinite(c.index1) || !Number.isFinite(c.index2)) continue;
+        if (c.index1 < 0 || c.index1 >= memories.length) continue;
+        if (c.index2 < 0 || c.index2 >= memories.length) continue;
+
+        switch (c.resolution) {
+          case "keep_newer":
+            // 保留编号大的（新的），删除编号小的（旧的）
+            toRemove.add(Math.min(c.index1, c.index2));
+            break;
+          case "keep_both":
+            // 两条都保留，更新内容标注冲突
+            const keepIdx = Math.max(c.index1, c.index2);
+            const oldIdx = Math.min(c.index1, c.index2);
+            if (!toRemove.has(keepIdx)) {
+              memories[keepIdx] = {
+                ...memories[keepIdx],
+                content: `${memories[keepIdx].content}\n（冲突说明：${memories[oldIdx].content !== memories[keepIdx].content ? `旧条目含不同信息：${memories[oldIdx].content}` : c.reason || ""}）`
+              };
+            }
+            break;
+        }
+      }
+    }
+
+    // 再用 removed/retained 列表兜底
+    if (parsed.removed && parsed.removed.length > 0) {
+      for (const idx of parsed.removed) {
+        if (Number.isFinite(idx) && idx >= 0 && idx < memories.length) {
+          toRemove.add(idx);
+        }
+      }
+    }
+
+    return memories.filter((_, i) => !toRemove.has(i));
+  }
+
+  /**
+   * 为记忆评分（一次性批量评分，不再逐条调用）
+   */
+  private async scoreMemories(memories: Memory[]): Promise<Memory[]> {
+    if (memories.length === 0) return [];
+
+    // 一次性批量评分，把所有记忆打包到一个 prompt 里
+    const prompt = DREAM_PROMPTS.scoreBatch
+      .replace("{memories}", memories.map((m, i) => `[${i}] ${m.content}`).join("\n\n"));
+
+    const response = await this.llmComplete(prompt, "scoreBatch");
+    const parsed = this.parseJson<{ scores: Record<string, number> }>(response);
+
+    const scoreMap = parsed?.scores || {};
+
+    return memories.map((m, idx) => {
+      // 用索引 [idx] 匹配 LLM 返回的分数
+      const indexKey = `[${idx}]`;
+      let score = scoreMap[indexKey] ?? scoreMap[m.id] ?? scoreMap[m.content] ?? 5;
+      return {
+        ...m,
+        score: Math.max(0, Math.min(10, score)),
+        updatedAt: Date.now()
+      };
+    });
+  }
+
+  /**
+   * 过滤掉 LLM 残渣输出、无意义内容、过短条目
+   */
+  private isValidMemoryContent(content: string): boolean {
+    const trimmed = content.trim();
+    if (trimmed.length < 10) return false;
+
+    // LLM 元输出残渣过滤
+    const llmGarbagePatterns = [
+      /^Analyze the (Request|Input Data|Content|Text):/i,
+      /^Process(ing)? the/i,
+      /^I am (an AI|a large language model)/i,
+      /^As an AI/i,
+      /^Based on (the|my|your)/i,
+      /^Here('s| is)/i,
+      /^Let me/i,
+      /^Sure/i,
+      /^I('d| will| can)/i,
+      /^The (user|assistant) (said|asked|mentioned)/i,
+      /^根据/i,
+      /^基于/i,
+      /^让我/i,
+      /^我(是|作为)/i,
+    ];
+
+    for (const pattern of llmGarbagePatterns) {
+      if (pattern.test(trimmed)) return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * 过滤有效条目
+   */
+  private filterValidEntries(entries: MemoryEntry[]): MemoryEntry[] {
+    return entries.filter(e => this.isValidMemoryContent(e.content));
+  }
+
+  /**
+   * 解析 LLM 返回的记忆条目（核心函数）
+   */
+  parseMemoryEntries(text: string, sourceIds: string[]): MemoryEntry[] {
+    const parsed = this.parseJson<ParseResult>(text);
+
+    if (parsed?.entries && Array.isArray(parsed.entries)) {
+      const entries = parsed.entries.map((e, i) => {
+        let inferredSourceIds: string[] = [];
+        if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
+          inferredSourceIds = e.sourceIds;
+        } else if (sourceIds.length > 0) {
+          inferredSourceIds = sourceIds.length > i ? [sourceIds[i]] : [];
+        }
+        return {
+          content: e.content || "",
+          tags: e.tags || [],
+          sourceIds: inferredSourceIds
+        };
+      });
+      return this.filterValidEntries(entries);
+    }
+
+    // JSON 解析失败，尝试用正则提取
+    return this.parseMemoryEntriesFallback(text, sourceIds);
+  }
+
+  /**
+   * 正则匹配备用解析
+   */
+  private parseMemoryEntriesFallback(text: string, sourceIds: string[]): MemoryEntry[] {
+    const entries: MemoryEntry[] = [];
+
+    // 尝试匹配 bullet points 或 numbered list
+    const bulletRegex = /^[-\*•] (.+)$/gm;
+    const numberedRegex = /^\d+\. (.+)$/gm;
+
+    let match;
+    while ((match = bulletRegex.exec(text)) !== null) {
+      entries.push({
+        content: match[1].trim(),
+        sourceIds: []
+      });
+    }
+
+    if (entries.length === 0) {
+      while ((match = numberedRegex.exec(text)) !== null) {
+        entries.push({
+          content: match[1].trim(),
+          sourceIds: []
+        });
+      }
+    }
+
+    // 如果还是没匹配到，不存 raw text（会导致 LLM 残渣进入记忆）
+    return this.filterValidEntries(entries);
+  }
+
+  /**
+   * 从 LLM 响应中解析 JSON
+   */
+  private parseJson<T>(text: string): T | null {
+    // 尝试直接解析
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // 尝试从 markdown 代码块中提取
+      const codeBlockMatch = text.match(/```(?:json)?\s*\n([\s\S]*?)```/);
+      if (codeBlockMatch) {
+        try {
+          return JSON.parse(codeBlockMatch[1]) as T;
+        } catch {
+          // 尝试从第一个 { 到最后一个 } 提取
+        }
+      }
+
+      // 尝试从文本中提取 JSON 对象
+      const jsonMatch = text.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        try {
+          return JSON.parse(jsonMatch[0]) as T;
+        } catch {
+          // 所有解析方式都失败
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * 从文本中解析评分
+   */
+  private parseScore(text: string): number {
+    // 尝试从 JSON 中提取
+    const parsed = this.parseJson<{score: number}>(text);
+    if (parsed?.score !== undefined) {
+      return Math.max(0, Math.min(10, parsed.score));
+    }
+
+    // 尝试从文本中匹配评分模式
+    const scoreMatch = text.match(/score["':\s]*(\d+)/i);
+    if (scoreMatch) {
+      return Math.max(0, Math.min(10, parseInt(scoreMatch[1], 10)));
+    }
+
+    return 5; // 默认中等分
+  }
+}

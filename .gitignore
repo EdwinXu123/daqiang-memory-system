@@ -1,0 +1,10 @@
+node_modules/
+dist/
+data/
+coverage/
+*.log
+*.csv
+*.lance
+.DS_Store
+DREAM_MEMORY.md
+.env

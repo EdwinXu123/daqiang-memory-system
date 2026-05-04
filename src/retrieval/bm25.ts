@@ -1,0 +1,333 @@
+/**
+ * BM25 检索 - 关键词检索增强
+ * 
+ * BM25 (Best Matching 25) 是一种经典的文本检索算法
+ * 用于评估文档与查询的相关性
+ * 
+ * 特点：
+ * - 基于词频 (TF) 和逆文档频率 (IDF)
+ * - 考虑文档长度归一化
+ * - 适合关键词检索场景
+ * 
+ * 使用场景：
+ * - 关键词搜索
+ * - 全文检索
+ * - 与向量检索结合的混合检索
+ */
+
+export interface BM25Config {
+  k1?: number;       // 词频饱和度参数，默认 1.5
+  b?: number;        // 长度归一化参数，默认 0.75
+  minTermLength?: number;  // 最小词长，默认 2
+}
+
+const DEFAULT_CONFIG: Required<BM25Config> = {
+  k1: 1.5,
+  b: 0.75,
+  minTermLength: 2
+};
+
+/**
+ * 简单的分词器
+ * 中文按字符，英文按单词
+ */
+function tokenize(text: string): string[] {
+  const tokens: string[] = [];
+  let currentWord = "";
+  
+  for (const char of text) {
+    if (/[\u4e00-\u9fa5]/.test(char)) {
+      // 中文字符：直接添加为新 token
+      if (currentWord) {
+        // 先保存当前的英文单词
+        if (currentWord.length >= 2) {
+          tokens.push(currentWord);
+        }
+        currentWord = "";
+      }
+      tokens.push(char);
+    } else if (/[a-zA-Z0-9]/.test(char)) {
+      // 英文字符：累积成单词
+      currentWord += char;
+    } else {
+      // 空格或其他字符：作为分隔符
+      if (currentWord && currentWord.length >= 2) {
+        tokens.push(currentWord);
+      }
+      currentWord = "";
+    }
+  }
+  
+  // 处理最后一个单词
+  if (currentWord && currentWord.length >= 2) {
+    tokens.push(currentWord);
+  }
+  
+  return tokens;
+}
+
+/**
+ * 文档索引
+ */
+interface DocumentIndex {
+  id: string;
+  content: string;
+  tokens: string[];           // 分词结果
+  tokenFreq: Map<string, number>;  // 词频统计
+  length: number;             // 文档长度（词数）
+}
+
+/**
+ * BM25 检索器
+ */
+export class BM25Retriever {
+  private config: Required<BM25Config>;
+  private documents: Map<string, DocumentIndex> = new Map();
+  private idfCache: Map<string, number> = new Map();
+  private dirty: boolean = false;  // IDF 缓存是否失效
+
+  constructor(config: BM25Config = {}) {
+    this.config = { ...DEFAULT_CONFIG, ...config };
+  }
+
+  /**
+   * 添加文档
+   */
+  addDocument(id: string, content: string): void {
+    const tokens = tokenize(content).filter(t => t.length >= this.config.minTermLength);
+    
+    // 统计词频
+    const tokenFreq = new Map<string, number>();
+    for (const token of tokens) {
+      tokenFreq.set(token, (tokenFreq.get(token) || 0) + 1);
+    }
+
+    const doc: DocumentIndex = {
+      id,
+      content,
+      tokens,
+      tokenFreq,
+      length: tokens.length
+    };
+
+    this.documents.set(id, doc);
+    this.dirty = true;  // 标记需要重新计算 IDF
+  }
+
+  /**
+   * 删除文档
+   */
+  removeDocument(id: string): boolean {
+    const deleted = this.documents.delete(id);
+    if (deleted) {
+      this.dirty = true;
+    }
+    return deleted;
+  }
+
+  /**
+   * 更新文档
+   */
+  updateDocument(id: string, content: string): void {
+    this.removeDocument(id);
+    this.addDocument(id, content);
+  }
+
+  /**
+   * 计算 IDF
+   */
+  private calculateIDF(term: string): number {
+    // 如果缓存失效，先重建索引
+    if (this.dirty) {
+      this.rebuildInvertedIndex();
+      this.dirty = false;
+    }
+
+    // 如果缓存有效，直接返回
+    if (this.idfCache.has(term)) {
+      return this.idfCache.get(term)!;
+    }
+
+    // 计算包含该词的文档数
+    let docCount = 0;
+    for (const doc of this.documents.values()) {
+      if (doc.tokenFreq.has(term)) {
+        docCount++;
+      }
+    }
+
+    // IDF 公式：log((N - n + 0.5) / (n + 0.5))
+    const N = this.documents.size;
+    const idf = Math.log((N - docCount + 0.5) / (docCount + 0.5) + 1);
+
+    // 更新缓存
+    this.idfCache.set(term, idf);
+
+    return idf;
+  }
+
+  /**
+   * 重建倒排索引（dirty时调用，重置后重置dirty标记）
+   */
+  private rebuildInvertedIndex(): void {
+    // 清空缓存
+    this.idfCache.clear();
+    // 重新计算所有词的 IDF
+    for (const doc of this.documents.values()) {
+      for (const token of doc.tokenFreq.keys()) {
+        if (!this.idfCache.has(token)) {
+          let docCount = 0;
+          for (const d of this.documents.values()) {
+            if (d.tokenFreq.has(token)) docCount++;
+          }
+          const N = this.documents.size;
+          const idf = Math.log((N - docCount + 0.5) / (docCount + 0.5) + 1);
+          this.idfCache.set(token, idf);
+        }
+      }
+    }
+  }
+
+  /**
+   * 计算 BM25 分数
+   */
+  private calculateBM25(doc: DocumentIndex, queryTokens: string[]): number {
+    let score = 0;
+
+    for (const token of queryTokens) {
+      const idf = this.calculateIDF(token);
+      const tf = doc.tokenFreq.get(token) || 0;
+
+      if (tf === 0) continue;
+
+      // BM25 公式
+      const k1 = this.config.k1;
+      const b = this.config.b;
+
+      // 长度归一化
+      const avgDocLength = this.getAverageDocLength();
+      const docLengthNorm = 1 - b + b * (doc.length / avgDocLength);
+
+      // 词频归一化
+      const tfNorm = tf * (k1 + 1) / (tf + k1 * docLengthNorm);
+
+      score += idf * tfNorm;
+    }
+
+    return score;
+  }
+
+  /**
+   * 获取平均文档长度
+   */
+  private getAverageDocLength(): number {
+    if (this.documents.size === 0) return 1;
+    
+    let total = 0;
+    for (const doc of this.documents.values()) {
+      total += doc.length;
+    }
+    
+    return total / this.documents.size;
+  }
+
+  /**
+   * 检索
+   */
+  search(query: string, topK: number = 10): Array<{ id: string; score: number; content: string }> {
+    const queryTokens = tokenize(query).filter(t => t.length >= this.config.minTermLength);
+
+    if (queryTokens.length === 0) {
+      return [];
+    }
+
+    // 计算所有文档的分数
+    const scores: Array<{ id: string; score: number; content: string }> = [];
+
+    for (const doc of this.documents.values()) {
+      const score = this.calculateBM25(doc, queryTokens);
+      
+      if (score > 0) {
+        scores.push({
+          id: doc.id,
+          score,
+          content: doc.content
+        });
+      }
+    }
+
+    // 按分数排序
+    scores.sort((a, b) => b.score - a.score);
+
+    // 返回 topK
+    return scores.slice(0, topK);
+  }
+
+  /**
+   * 批量检索
+   */
+  searchBatch(queries: string[], topK: number = 10): Array<{
+    query: string;
+    results: Array<{ id: string; score: number; content: string }>
+  }> {
+    return queries.map(query => ({
+      query,
+      results: this.search(query, topK)
+    }));
+  }
+
+  /**
+   * 获取所有文档
+   */
+  getAllDocuments(): Array<{ id: string; content: string }> {
+    return Array.from(this.documents.values()).map(doc => ({
+      id: doc.id,
+      content: doc.content
+    }));
+  }
+
+  /**
+   * 获取文档数量
+   */
+  getDocumentCount(): number {
+    return this.documents.size;
+  }
+
+  /**
+   * 清空所有文档
+   */
+  clear(): void {
+    this.documents.clear();
+    this.idfCache.clear();
+    this.dirty = false;
+  }
+
+  /**
+   * 获取索引统计
+   */
+  getStats(): {
+    documentCount: number;
+    totalTokens: number;
+    uniqueTokens: number;
+    avgDocLength: number;
+  } {
+    const docs = Array.from(this.documents.values());
+    const totalTokens = docs.reduce((sum, doc) => sum + doc.tokens.length, 0);
+    const uniqueTokens = new Set(docs.flatMap(doc => doc.tokens)).size;
+    const avgDocLength = this.getAverageDocLength();
+
+    return {
+      documentCount: docs.length,
+      totalTokens,
+      uniqueTokens,
+      avgDocLength
+    };
+  }
+}
+
+/**
+ * 创建 BM25 检索器
+ */
+export function createBM25Retriever(config?: BM25Config): BM25Retriever {
+  return new BM25Retriever(config);
+}

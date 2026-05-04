@@ -1,0 +1,222 @@
+/**
+ * 事件日志 - 追踪做梦过程关键节点
+ * 写入 dream_events_YYYYMMDD.csv
+ */
+
+import * as fs from "fs";
+import * as path from "path";
+
+// 与 llm.ts 保持一致，写入 data/ 目录
+const DATA_DIR = path.join(__dirname, "..", "..", "data");
+
+/** 北京时间时区偏移（毫秒） */
+const CST_OFFSET = 8 * 60 * 60 * 1000;
+
+/** 返回北京时间 ISO 字符串（含 +08:00 时区标识） */
+function cstISO(): string {
+  const now = Date.now();
+  return new Date(now + CST_OFFSET).toISOString().replace("Z", "+08:00");
+}
+
+/** 返回北京时间日期 YYYYMMDD（用于文件名） */
+function cstDate(): string {
+  const now = new Date(Date.now() + CST_OFFSET);
+  return now.toISOString().slice(0, 10).replace(/-/g, "");
+}
+
+export type DreamEvent =
+  | "batch_start"
+  | "llm_call"
+  | "l2_write"
+  | "mark_dreamed"
+  | "batch_end"
+  | "error"
+  | "process_start"
+  | "process_end"
+  | "query_fragments"
+  | "consolidate_start"
+  | "consolidate_summarize"
+  | "consolidate_merge"
+  | "consolidate_contradiction"
+  | "consolidate_dedup"
+  | "consolidate_score"
+  | "consolidate_end"
+  | "l2_add"
+  | "l2_skip";
+
+export interface DreamEventRecord {
+  timestamp: string;
+  event: DreamEvent;
+  batch?: number;
+  fragments?: number;
+  detail?: string;
+  duration_ms?: number;
+  error?: string;
+}
+
+export class DreamEventLogger {
+  private logPath: string;
+  private writeStream: fs.WriteStream | null = null;
+
+  constructor(_dataDir?: string) {
+    this.logPath = path.join(DATA_DIR, `dream_events_${cstDate()}.csv`);
+  }
+
+  private ensureHeader(): void {
+    if (!fs.existsSync(this.logPath)) {
+      fs.writeFileSync(
+        this.logPath,
+        "timestamp,event,batch,fragments,detail,duration_ms,error\n",
+        "utf8"
+      );
+    }
+  }
+
+  private open(): void {
+    if (!this.writeStream) {
+      this.ensureHeader();
+      this.writeStream = fs.createWriteStream(this.logPath, { flags: "a" });
+    }
+  }
+
+  log(record: DreamEventRecord): void {
+    this.open();
+    const row = [
+      record.timestamp,
+      record.event,
+      record.batch ?? "",
+      record.fragments ?? "",
+      (record.detail ?? "").replace(/,/g, ";"),
+      record.duration_ms ?? "",
+      (record.error ?? "").replace(/,/g, ";").replace(/\n/g, " | "),
+    ].join(",");
+    this.writeStream!.write(row + "\n");
+  }
+
+  event(event: DreamEvent, detail?: string): void {
+    this.log({ timestamp: cstISO(), event, detail });
+  }
+
+  batchStart(batch: number, fragments: number): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "batch_start",
+      batch,
+      fragments,
+      detail: `batch ${batch} started`,
+    });
+  }
+
+  llmCall(operation: string, duration_ms: number, detail?: string): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "llm_call",
+      detail: `${operation} ${detail ?? ""}`.trim(),
+      duration_ms,
+    });
+  }
+
+  queryFragments(count: number, duration_ms: number): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "query_fragments",
+      fragments: count,
+      detail: `found ${count} undreamed fragments`,
+      duration_ms,
+    });
+  }
+
+  consolidateStart(batch: number, fragmentCount: number): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "consolidate_start",
+      batch,
+      fragments: fragmentCount,
+      detail: "consolidation started",
+    });
+  }
+
+  consolidateStep(step: string, duration_ms: number, detail?: string): void {
+    this.log({
+      timestamp: cstISO(),
+      event: `consolidate_${step}` as DreamEvent,
+      duration_ms,
+      detail,
+    });
+  }
+
+  consolidateEnd(batch: number, before: number, after: number, duration_ms: number): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "consolidate_end",
+      batch,
+      fragments: after,
+      detail: `consolidation done: ${before} entries → ${after} entries`,
+      duration_ms,
+    });
+  }
+
+  l2Add(batch: number, added: number, skipped: number): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "l2_add",
+      batch,
+      fragments: added,
+      detail: `added ${added} memories, skipped ${skipped}`,
+    });
+  }
+
+  l2Skip(batch: number, reason: string, count: number): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "l2_skip",
+      batch,
+      fragments: count,
+      detail: reason,
+    });
+  }
+
+  l2Write(count: number, detail?: string): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "l2_write",
+      detail: `added ${count} memories${detail ? ` (${detail})` : ""}`,
+    });
+  }
+
+  markDreamed(count: number, ok: boolean, error?: string): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "mark_dreamed",
+      fragments: count,
+      detail: ok ? "completed OK" : "FAILED",
+      error,
+    });
+  }
+
+  batchEnd(batch: number, added: number, processed: number): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "batch_end",
+      batch,
+      fragments: processed,
+      detail: `processed ${processed} → added ${added} memories`,
+    });
+  }
+
+  processEnd(code: number, signal?: string): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "process_end",
+      detail: `exit code ${code}${signal ? `, signal ${signal}` : ""}`,
+    });
+    this.close();
+  }
+
+  close(): void {
+    if (this.writeStream) {
+      this.writeStream.end();
+      this.writeStream = null;
+    }
+  }
+}

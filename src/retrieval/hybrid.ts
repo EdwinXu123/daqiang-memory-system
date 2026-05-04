@@ -1,0 +1,536 @@
+/**
+ * 混合检索 - Layer 1 + Layer 2 + Layer 3 统一检索
+ *
+ * Layer 2、Layer 3、Layer 4 的关键词检索使用 LanceDB 原生 FTS（不走全量加载到内存）
+ * Layer 1 保留 JS BM25（最多 100 条，读文件即可）
+ */
+
+import crypto from 'crypto';
+import { ArchiveStore } from "../data/archive";
+import { MemoryMDStore } from "../data/memory-md";
+import { BM25Retriever } from "./bm25";
+import { Memory } from "../data/memory";
+
+export interface RetrievalOptions {
+  vectorWeight?: number;    // 向量检索权重
+  keywordWeight?: number;   // 关键词检索权重
+  limit?: number;           // 返回数量
+  minScore?: number;        // 最低相关性分数
+  useBM25?: boolean;        // 是否使用 BM25 检索（默认 true）
+  useLayer3?: boolean;      // 是否检索 Layer 3（默认 true）
+  useLayer1?: boolean;      // 是否检索 Layer 1（默认 true）
+}
+
+const DEFAULT_OPTIONS: RetrievalOptions = {
+  vectorWeight: 0.7,
+  keywordWeight: 0.3,
+  limit: 10,
+  minScore: 0.5,
+  useBM25: true,
+  useLayer3: true,
+  useLayer1: true
+};
+
+export class HybridRetrieval {
+  private bm25Layer1: BM25Retriever | null = null;
+
+  // L1 缓存
+  private layer1Cache: {
+    sections: Array<{
+      id: string;
+      content: string;
+      score: number;
+      tags: string[];
+      createdAt: number;
+      updatedAt: number;
+    }>;
+    md5: string;
+    timestamp: number;
+  } | null = null;
+  private readonly LAYER1_CACHE_TTL_MS = 5000;
+
+  constructor(
+    private memoryStore: any,           // MemoryStore (Layer 2)
+    private archiveStore: ArchiveStore,  // ArchiveStore (Layer 3)
+    private embeddingService: any,      // EmbeddingService
+    private memoryMDStore: MemoryMDStore, // MemoryMDStore (Layer 1)
+    private fragmentStore: any = null,   // FragmentStore (Layer 4, 兜底用)
+    bm25Config?: any                    // L1 BM25 配置
+  ) {
+    if (bm25Config !== undefined) {
+      this.bm25Layer1 = new BM25Retriever(bm25Config);
+    }
+  }
+
+  /**
+   * 统一检索入口
+   * Layer 1 + Layer 2 + Layer 3：主力检索
+   * Layer 4：兜底检索（当主力结果不足时）
+   */
+  async retrieve(query: string, options: RetrievalOptions = {}): Promise<Memory[]> {
+    const opts = { ...DEFAULT_OPTIONS, ...options };
+    const queryEmbedding = await this.embeddingService.embed(query);
+
+    const mainResults = await this.searchMainLayers(query, queryEmbedding, opts);
+
+    let fallbackResults: Memory[] = [];
+    if (this.fragmentStore && mainResults.length < opts.limit! * 0.5) {
+      fallbackResults = await this.searchLayer4Fallback(query, queryEmbedding, opts.limit!);
+    }
+
+    const merged = this.mergeWithFallback(mainResults, fallbackResults);
+    const reranked = this.mmrRerank(merged, queryEmbedding, opts.limit!);
+
+    return reranked;
+  }
+
+  /**
+   * 主力检索：Layer 1 + Layer 2 + Layer 3
+   */
+  private async searchMainLayers(
+    query: string,
+    queryEmbedding: number[],
+    opts: RetrievalOptions
+  ): Promise<Memory[]> {
+    const layer2and3 = await this.searchLayer2And3(query, queryEmbedding, opts);
+
+    let layer1Results: Memory[] = [];
+    if (opts.useLayer1 && this.bm25Layer1) {
+      layer1Results = await this.searchLayer1(query, opts.limit!);
+    }
+
+    return this.mergeAllResults(layer2and3, layer1Results, opts);
+  }
+
+  /**
+   * Layer 4 兜底检索
+   */
+  private async searchLayer4Fallback(
+    query: string,
+    queryEmbedding: number[],
+    limit: number
+  ): Promise<Memory[]> {
+    if (!this.fragmentStore) {
+      return [];
+    }
+
+    try {
+      const results = await this.fragmentStore.searchHybrid(queryEmbedding, query, limit);
+
+      return results.map((r: any) => ({
+        id: r.id,
+        content: r.content,
+        embedding: r.embedding,
+        score: 5,
+        tags: [],
+        createdAt: r.timestamp,
+        updatedAt: r.timestamp,
+        sourceFragments: []
+      }));
+    } catch (error) {
+      console.error("[HybridRetrieval] Layer 4 fallback failed:", error);
+      return [];
+    }
+  }
+
+  private mergeWithFallback(mainResults: Memory[], fallbackResults: Memory[]): Memory[] {
+    const seen = new Set<string>();
+    const merged: Memory[] = [];
+
+    for (const m of mainResults) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+
+    for (const m of fallbackResults) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+
+    return merged;
+  }
+
+  /**
+   * Layer 2 + Layer 3 统一检索（向量 + LanceDB FTS）
+   *
+   * 向量检索：MemoryStore.search() + ArchiveStore.search() 使用 LanceDB ANN
+   * FTS 检索：直接用 LanceDB search(query, 'fts', ['content'])
+   * 不走全量加载，不涉及 JS BM25
+   */
+  private async searchLayer2And3(
+    query: string,
+    queryEmbedding: number[],
+    opts: RetrievalOptions
+  ): Promise<Array<Memory & { vectorScore: number; bm25Score: number; layer: number }>> {
+    const results: Array<Memory & { vectorScore: number; bm25Score: number; layer: number }> = [];
+
+    // === Layer 2 向量检索 ===
+    const layer2Vector = await this.memoryStore.search(queryEmbedding, opts.limit! * 2);
+    const layer2Ids = new Set<string>();
+
+    for (let i = 0; i < layer2Vector.length; i++) {
+      const m = layer2Vector[i];
+      layer2Ids.add(m.id);
+      results.push({
+        ...m,
+        vectorScore: 1 - (i / Math.max(1, layer2Vector.length)),
+        bm25Score: 0,
+        layer: 2
+      });
+    }
+
+    // === Layer 2 FTS 检索（LanceDB 原生，不走全量加载） ===
+    if (opts.useBM25) {
+      const layer2Fts = await this.ftsSearchLayer2(query, opts.limit! * 2);
+      for (const m of layer2Fts) {
+        if (layer2Ids.has(m.id)) {
+          const existing = results.find(r => r.id === m.id);
+          if (existing) {
+            existing.bm25Score = m.bm25Score;
+          }
+        } else {
+          layer2Ids.add(m.id);
+          results.push({
+            ...m,
+            vectorScore: 0,
+            bm25Score: m.bm25Score,
+            layer: 2
+          });
+        }
+      }
+    }
+
+    // === Layer 3 检索（向量 + FTS，ArchiveStore.search 已封装） ===
+    if (opts.useLayer3) {
+      const layer3Results = await this.archiveStore.search(
+        queryEmbedding,
+        query,
+        opts.limit! * 2
+      );
+
+      for (const archive of layer3Results) {
+        if (!layer2Ids.has(archive.id)) {
+          results.push({
+            id: archive.id,
+            content: archive.content,
+            embedding: archive.embedding,
+            score: archive.score,
+            tags: [],
+            createdAt: archive.demotedAt,
+            updatedAt: archive.lastReferenced,
+            sourceFragments: archive.sourceFragments,
+            vectorScore: archive.vectorScore,
+            bm25Score: archive.bm25Score,
+            layer: 3
+          });
+          layer2Ids.add(archive.id);
+        }
+      }
+    }
+
+    // 合并分数
+    const vw = opts.vectorWeight || 0.7;
+    const kw = opts.keywordWeight || 0.3;
+
+    return results
+      .map(r => ({
+        ...r,
+        combinedScore: r.vectorScore * vw + r.bm25Score * kw
+      }))
+      .filter(r => r.combinedScore >= (opts.minScore || 0.5))
+      .sort((a, b) => b.combinedScore - a.combinedScore)
+      .slice(0, opts.limit! * 2);
+  }
+
+  /**
+   * Layer 2 FTS 检索（LanceDB 原生，不走全量加载到内存）
+   */
+  private async ftsSearchLayer2(query: string, limit: number): Promise<Array<Memory & { bm25Score: number }>> {
+    if (!query.trim()) {
+      return [];
+    }
+
+    try {
+      // getMemoryTable 返回的是已建 FTS 索引的 LanceDB Table
+      const table = await this.memoryStore.getTable();
+      const raw = await (table as any).search(query, 'fts', ['content']).limit(limit).toArray();
+
+      if (!raw || raw.length === 0) {
+        return [];
+      }
+
+      // LanceDB FTS 的 _score 字段包含 BM25 分数
+      return raw.map((r: any) => ({
+        id: r.id,
+        content: r.content,
+        embedding: r.embedding,
+        score: r.score || 5,
+        tags: r.tags || [],
+        createdAt: Number(r.createdAt) || Date.now(),
+        updatedAt: Number(r.updatedAt) || Date.now(),
+        sourceFragments: r.sourceFragments || [],
+        bm25Score: this.normalizeFtsScore(r._score)
+      }));
+    } catch (error) {
+      console.warn(`[HybridRetrieval] Layer 2 FTS failed: ${(error as Error).message}`);
+      return [];
+    }
+  }
+
+  /**
+   * 归一化 LanceDB FTS 分值到 0-1 之间
+   * FTS BM25 原始分值的范围不定，用 sigmoid 类归一化
+   */
+  private normalizeFtsScore(rawScore: number): number {
+    if (!rawScore || rawScore <= 0) return 0;
+    // sigmoid(score/5) 将任意正数映射到 0.5-1.0 之间
+    return 1 / (1 + Math.exp(-rawScore / 5));
+  }
+
+  /**
+   * Layer 1 BM25 检索（文件级，最多 100 条）
+   */
+  private async searchLayer1(query: string, limit: number): Promise<Memory[]> {
+    if (!this.bm25Layer1) {
+      return [];
+    }
+
+    const markdown = await this.memoryMDStore.getMarkdownContent();
+    const md5 = crypto.createHash('md5').update(markdown).digest('hex');
+
+    const now = Date.now();
+    const cacheValid = this.layer1Cache &&
+                       this.layer1Cache.md5 === md5 &&
+                       (now - this.layer1Cache.timestamp) < this.LAYER1_CACHE_TTL_MS;
+
+    if (!cacheValid) {
+      const sections = this.parseMemoryMarkdownSections(markdown);
+      this.layer1Cache = { sections, md5, timestamp: now };
+
+      this.bm25Layer1.clear();
+      for (const section of sections) {
+        this.bm25Layer1.addDocument(section.id, section.content);
+      }
+    }
+
+    const cache = this.layer1Cache!;
+    const bm25Results = this.bm25Layer1.search(query, limit);
+    const idToSection = new Map(cache.sections.map(s => [s.id, s]));
+
+    return bm25Results
+      .map(r => {
+        const section = idToSection.get(r.id);
+        if (!section) return null;
+        const memory: Memory = {
+          id: section.id,
+          content: section.content,
+          embedding: new Array(1024).fill(0) as number[],
+          score: section.score,
+          tags: section.tags || [],
+          createdAt: section.createdAt,
+          updatedAt: section.updatedAt,
+          sourceFragments: []
+        };
+        return memory;
+      })
+      .filter((m): m is Memory => m !== null);
+  }
+
+  /**
+   * 解析 MEMORY.md 内容为记忆段落
+   */
+  private parseMemoryMarkdownSections(markdown: string): Array<{
+    id: string;
+    content: string;
+    score: number;
+    tags: string[];
+    createdAt: number;
+    updatedAt: number;
+  }> {
+    const sections: Array<{
+      id: string;
+      content: string;
+      score: number;
+      tags: string[];
+      createdAt: number;
+      updatedAt: number;
+    }> = [];
+
+    const lines = markdown.split("\n");
+    let currentSection: Partial<{
+      id: string;
+      content: string[];
+      score: number;
+      tags: string[];
+      createdAt: number;
+      updatedAt: number;
+    }> | null = null;
+
+    for (const line of lines) {
+      const memoryMatch = line.match(/^## 🧠 记忆：(.+)$/);
+      if (memoryMatch) {
+        if (currentSection && currentSection.id && currentSection.content) {
+          sections.push({
+            id: currentSection.id,
+            content: currentSection.content.join("\n").trim(),
+            score: currentSection.score || 5,
+            tags: currentSection.tags || [],
+            createdAt: currentSection.createdAt || Date.now(),
+            updatedAt: currentSection.updatedAt || Date.now()
+          });
+        }
+
+        currentSection = {
+          id: memoryMatch[1].trim(),
+          content: [],
+          score: 5,
+          tags: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        };
+        continue;
+      }
+
+      if (currentSection) {
+        const scoreMatch = line.match(/^\*\*评分\*\*:\s*(\d+)/);
+        if (scoreMatch) {
+          currentSection.score = parseInt(scoreMatch[1]);
+          continue;
+        }
+
+        const tagsMatch = line.match(/^\*\*标签\*\*:\s*(.+)$/);
+        if (tagsMatch) {
+          currentSection.tags = tagsMatch[1].split(",").map((t: string) => t.trim());
+          continue;
+        }
+
+        if (!line.startsWith("**") && line.trim() !== "" && !line.startsWith("#") && !line.startsWith(">") && !line.startsWith("-") && !line.startsWith("---")) {
+          currentSection.content!.push(line);
+        }
+      }
+    }
+
+    if (currentSection && currentSection.id && currentSection.content) {
+      sections.push({
+        id: currentSection.id,
+        content: currentSection.content.join("\n").trim(),
+        score: currentSection.score || 5,
+        tags: currentSection.tags || [],
+        createdAt: currentSection.createdAt || Date.now(),
+        updatedAt: currentSection.updatedAt || Date.now()
+      });
+    }
+
+    return sections;
+  }
+
+  private mergeAllResults(
+    layer2and3: Array<Memory & { vectorScore: number; bm25Score: number; layer: number }>,
+    layer1Results: Memory[],
+    opts: RetrievalOptions
+  ): Memory[] {
+    const seen = new Set<string>();
+    const merged: Memory[] = [];
+
+    for (const r of layer2and3) {
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        merged.push(r);
+      }
+    }
+
+    for (const m of layer1Results) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+
+    return merged;
+  }
+
+  /**
+   * MMR 多样性重排序
+   */
+  private mmrRerank(results: Memory[], queryEmbedding: number[], limit: number): Memory[] {
+    if (results.length <= limit) {
+      return results;
+    }
+
+    const selected: Memory[] = [];
+    const remaining = [...results];
+
+    while (selected.length < limit && remaining.length > 0) {
+      let bestScore = -Infinity;
+      let bestIndex = 0;
+
+      for (let i = 0; i < remaining.length; i++) {
+        const m = remaining[i];
+
+        let relevance = 0;
+        if (m.embedding && m.embedding.length > 0) {
+          relevance = this.cosineSimilarity(queryEmbedding, m.embedding);
+        }
+
+        let diversity = 1;
+        if (selected.length > 0 && m.embedding && m.embedding.length > 0) {
+          const similarities = selected
+            .filter(s => s.embedding && s.embedding.length > 0)
+            .map(s => this.cosineSimilarity(m.embedding, s.embedding));
+          if (similarities.length > 0) {
+            diversity = 1 - Math.max(...similarities);
+          }
+        }
+
+        const mmrScore = 0.5 * relevance + 0.5 * diversity;
+
+        if (mmrScore > bestScore) {
+          bestScore = mmrScore;
+          bestIndex = i;
+        }
+      }
+
+      selected.push(remaining[bestIndex]);
+      remaining.splice(bestIndex, 1);
+    }
+
+    return selected;
+  }
+
+  private cosineSimilarity(a: number[], b: number[]): number {
+    if (a.length !== b.length || a.length === 0) return 0;
+
+    let dotProduct = 0;
+    let normA = 0;
+    let normB = 0;
+
+    for (let i = 0; i < a.length; i++) {
+      dotProduct += a[i] * b[i];
+      normA += a[i] * a[i];
+      normB += b[i] * b[i];
+    }
+
+    normA = Math.sqrt(normA);
+    normB = Math.sqrt(normB);
+
+    if (normA === 0 || normB === 0) return 0;
+    return dotProduct / (normA * normB);
+  }
+
+  /**
+   * 获取 MemoryStore 的 LanceDB 表引用（ftsSearchLayer2 需要）
+   */
+  async syncBM25Index(): Promise<void> {
+    // L2 FTS 索引是 LanceDB 自动维护的（建表时已建 FTS 索引），无需手动同步
+    // L1 BM25 索引每次检索会自动检查缓存
+    console.log("[HybridRetrieval] syncBM25Index: L2 FTS is managed by LanceDB, no-op");
+  }
+
+  isBM25Synced(): boolean {
+    return true;
+  }
+}

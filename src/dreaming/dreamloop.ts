@@ -1,0 +1,304 @@
+/**
+ * 做梦调度核心 - DreamLoop
+ *
+ * 负责判断何时触发做梦,以及执行做梦流程
+ */
+
+import { FragmentStore } from "../data/fragments";
+import { MemoryStore } from "../data/memory-store";
+import { ArchiveStore } from "../data/archive";
+import { DreamingService } from "./consolidate";
+import { SynapsePruner } from "./pruner";
+import { FragmentSignalStore } from "../data/fragment-signals";
+import { CheckpointStore, DreamCheckpoint } from "../data/checkpoint";
+import { DreamEventLogger } from "../utils/event-logger";
+import * as fs from "fs";
+import * as path from "path";
+
+export interface DreamConfig {
+  /** 定时触发开关：on=每天指定小时触发，off=关掉定时触发 */
+  scheduledMode: "on" | "off";
+  /** 每批处理碎片数量 */
+  batchSize?: number;
+  /** 每批间隔等待毫秒数 */
+  batchIntervalMs?: number;
+  /** MEMORY.md 最大行数 */
+  maxMemoryLines: number;
+  /** 最大 token 数 */
+  maxTokens?: number;
+  /** 定时触发：小时（0-23） */
+  scheduledHour?: number;
+  /** MEMORY.md 文件路径（绝对路径） */
+  memoryMdPath?: string;
+  /** data 目录（用于 checkpoint 存储） */
+  dataDir?: string;
+}
+
+export interface DreamResult {
+  triggered: boolean;
+  pruned: number;
+  demoted: number;
+  added: number;
+  deleted: number;
+  processedFragments: number;
+  memoryLines: number;
+  durationMs: number;
+}
+
+export class DreamLoop {
+  private config: any;
+  private checkpointStore: CheckpointStore;
+  private eventLogger: DreamEventLogger;
+
+  constructor(
+    private fragmentStore: FragmentStore,
+    private memoryStore: MemoryStore,
+    private archiveStore: ArchiveStore,
+    private dreamingService: DreamingService,
+    private pruner: SynapsePruner,
+    private signalStore: FragmentSignalStore,
+    config: DreamConfig,
+    eventLogger?: DreamEventLogger
+  ) {
+    this.config = {
+      scheduledMode: config.scheduledMode ?? "on",
+      maxMemoryLines: config.maxMemoryLines,
+      batchSize: config.batchSize ?? 50,
+      batchIntervalMs: config.batchIntervalMs ?? Math.max(0, (parseInt(process.env.DREAM_BATCH_INTERVAL_SEC || "30", 10) || 30) * 1000),
+      scheduledHour: config.scheduledHour ?? 3,
+      memoryMdPath: config.memoryMdPath ?? "MEMORY.md",
+      dataDir: config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md")
+    };
+    this.checkpointStore = new CheckpointStore(config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md"));
+    this.eventLogger = eventLogger ?? new DreamEventLogger(this.config.dataDir);
+  }
+
+  /**
+   * 判断是否应该触发做梦
+   * 触发条件：定时触发（每天指定小时）或强制触发
+   */
+  async shouldTrigger(force = false): Promise<boolean> {
+    if (force) return true;
+
+    // 定时触发（每天指定小时）
+    if (this.config.scheduledMode === "on") {
+      const now = new Date();
+      const currentHour = now.getHours();
+      if (currentHour === this.config.scheduledHour) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * 运行时更新触发配置（用于热加载）
+   */
+  updateTriggerConfig(partial: Partial<Pick<DreamConfig, "scheduledMode" | "scheduledHour">>): void {
+    this.config = {
+      ...this.config,
+      ...partial
+    };
+  }
+
+  /**
+   * 执行做梦
+   * 循环处理所有未做梦的碎片，直到全部处理完
+   * 支持断点续传：崩溃后可从上次位置恢复
+   */
+  async run(force = false): Promise<DreamResult> {
+    const startTime = Date.now();
+    this.eventLogger.event("process_start", `force=${force}`);
+
+    if (!await this.shouldTrigger(force)) {
+      return {
+        triggered: false,
+        pruned: 0,
+        demoted: 0,
+        added: 0,
+        deleted: 0,
+        processedFragments: 0,
+        memoryLines: 0,
+        durationMs: Date.now() - startTime
+      };
+    }
+
+    // ===== 断点续传：加载 checkpoint =====
+    const checkpoint = this.checkpointStore.load();
+    let lastProcessedTimestamp = 0;
+    let batchCount = 0;
+    let totalProcessed = 0;
+
+    if (checkpoint) {
+      lastProcessedTimestamp = checkpoint.lastProcessedTimestamp;
+      batchCount = checkpoint.batchCount;
+      totalProcessed = checkpoint.totalProcessed;
+      console.log(`[DreamLoop] 从 checkpoint 恢复`);
+      console.log(`  已处理到时间戳: ${lastProcessedTimestamp}`);
+      console.log(`  已完成 ${batchCount} 批，共 ${totalProcessed} 条碎片`);
+    }
+
+    let totalAdded = 0;
+    let totalDemoted = 0;
+    let totalDeleted = 0;
+    const BATCH_SIZE = this.config.batchSize;
+
+    // 循环处理所有未做梦的碎片（每批独立容错，失败不影响其他批次）
+    while (true) {
+      // 不再传 timestamp 过滤：
+      // - markDreamed 标签是已处理的唯一事实来源
+      // - timestamp 过滤在第二次调用时会导致 LanceDB 全表扫描 hang
+      // - 崩溃重启后碎片会被重新处理（标记检查会跳过已处理），比"跳过后续碎片"安全得多
+      const queryStart = Date.now();
+      const fragments = await this.fragmentStore.getUndreamed(
+        BATCH_SIZE,
+        undefined,
+        true,
+        "after"
+      );
+      this.eventLogger.queryFragments(fragments.length, Date.now() - queryStart);
+      if (fragments.length === 0) {
+        console.log('[DreamLoop] 所有碎片已处理完毕');
+        break;
+      }
+
+      batchCount++;
+      this.eventLogger.batchStart(batchCount, fragments.length);
+      console.log(`[DreamLoop] 本批待处理: ${fragments.length} 条未做梦碎片（最早时间戳: ${fragments[0].timestamp}）`);
+
+      try {
+        const memories = await this.memoryStore.getAll();
+        const consolidated = await this.dreamingService.consolidate(fragments, memories);
+
+        const existingMemoryIds = new Set(memories.map(m => m.id));
+        const newMemoryIds = new Set(
+          consolidated
+            .filter(m => !existingMemoryIds.has(m.id))
+            .map(m => m.id)
+        );
+
+        const uniqueProcessedIds = [...new Set([
+          ...fragments.map(f => f.id),
+          ...consolidated.flatMap(mem => mem.sourceFragments ?? [])
+        ])];
+
+        const { toKeep } = this.pruner.pruneWithSignals(
+          consolidated,
+          memories,
+          new Map(),
+          this.config.maxMemoryLines,
+          newMemoryIds
+        );
+
+        const existingIds = new Set(memories.map(m => m.content.substring(0, 100)));
+        const addedThisBatchContents = new Set<string>();
+        let addedThisBatch = 0;
+        let skippedExisting = 0;
+        let skippedInternal = 0;
+        for (const memory of toKeep) {
+          const contentKey = memory.content.substring(0, 100);
+
+          if (existingIds.has(contentKey)) {
+            skippedExisting++;
+            this.eventLogger.l2Skip(batchCount, `duplicate with L2: ${contentKey.substring(0, 30)}...`, 1);
+            continue;
+          }
+
+          if (addedThisBatchContents.has(contentKey)) {
+            skippedInternal++;
+            this.eventLogger.l2Skip(batchCount, `duplicate in batch: ${contentKey.substring(0, 30)}...`, 1);
+            continue;
+          }
+
+          await this.memoryStore.add({
+            content: memory.content,
+            embedding: memory.embedding || new Array(1024).fill(0),
+            score: memory.score,
+            tags: memory.tags,
+            sourceFragments: memory.sourceFragments
+          });
+          addedThisBatch++;
+          addedThisBatchContents.add(contentKey);
+        }
+        this.eventLogger.l2Add(batchCount, addedThisBatch, skippedExisting + skippedInternal);
+
+        const lastFragment = fragments[fragments.length - 1];
+        totalProcessed += fragments.length;
+
+        // 先更新 checkpoint，确保即使 markDreamed 前崩溃，下一轮也从这批重新开始
+        lastProcessedTimestamp = lastFragment.timestamp;
+        this.checkpointStore.save({
+          lastProcessedTimestamp,
+          lastProcessedId: lastFragment.id,
+          batchCount,
+          totalProcessed,
+          startedAt: Date.now(),
+          updatedAt: Date.now()
+        });
+
+        console.log(`[DreamLoop] >>> markDreamed called: ${uniqueProcessedIds.length} ids, first: ${uniqueProcessedIds[0] || 'none'}`);
+        try {
+          await this.fragmentStore.markDreamed(uniqueProcessedIds);
+          console.log(`[DreamLoop] >>> markDreamed completed OK`);
+          this.eventLogger.markDreamed(uniqueProcessedIds.length, true);
+        } catch (e: any) {
+          console.error(`[DreamLoop] >>> markDreamed FAILED: ${e.message}`);
+          this.eventLogger.markDreamed(uniqueProcessedIds.length, false, e.message);
+          throw e;
+        }
+
+        totalAdded += addedThisBatch;
+        this.eventLogger.l2Write(addedThisBatch, `skip_existing=${skippedExisting}, skip_internal=${skippedInternal}`);
+        this.eventLogger.batchEnd(batchCount, addedThisBatch, fragments.length);
+        console.log(`[DreamLoop] 本批完成: 处理${fragments.length}碎片 → 新增${addedThisBatch}记忆 (跳过 ${skippedExisting} 条L2重复, ${skippedInternal} 条本批重复)`);
+      } catch (error: any) {
+        // 处理失败：不打失败标记，不保存 checkpoint
+        // 下次 cron 启动时重试这批碎片
+        console.error(`[DreamLoop] 本批处理失败 (${fragments.length} 碎片), 下次重试: ${error.message}`);
+        this.eventLogger.batchEnd(batchCount, 0, 0);
+      }
+
+      console.log(`[DreamLoop] 本批完成，等待 ${this.config.batchIntervalMs / 1000} 秒后继续下一批...`);
+      await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
+    }
+
+    this.checkpointStore.clear();
+
+    const memoryMdLines = await this.getMemoryMdLineCount();
+
+    return {
+      triggered: true,
+      pruned: totalDeleted,
+      demoted: totalDemoted,
+      added: totalAdded,
+      deleted: totalDeleted,
+      processedFragments: totalProcessed,
+      memoryLines: memoryMdLines,
+      durationMs: Date.now() - startTime
+    };
+  }
+
+  /** 关闭资源 */
+  close(): void {
+    this.eventLogger.close();
+  }
+
+  /** 获取事件日志器（供外部如 cron-dream 记录进程生命周期） */
+  getEventLogger(): DreamEventLogger {
+    return this.eventLogger;
+  }
+
+  private async getMemoryMdLineCount(): Promise<number> {
+    try {
+      const mdPath = this.config.memoryMdPath;
+      if (fs.existsSync(mdPath)) {
+        const content = fs.readFileSync(mdPath, "utf-8");
+        return content.split("\n").length;
+      }
+    } catch {
+      // 忽略错误
+    }
+    return 0;
+  }
+}
