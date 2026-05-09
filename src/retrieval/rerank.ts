@@ -68,7 +68,8 @@ export class MMRReranker {
     if (!lastReferencedAt) return 0;
 
     // 基础 recency：只看最后一次召回时间
-    const ageMs = now - lastReferencedAt;
+    // lastReferencedAt 可能是 BigInt（从 LanceDB 返回），需要显式转 Number
+    const ageMs = now - Number(lastReferencedAt);
     const baseScore = Math.exp(-ageMs / halfLifeMs);
 
     // 如果没有 signalStats，直接用基础分数

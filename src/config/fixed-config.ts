@@ -30,7 +30,7 @@ export function loadFixedConfig(): Config {
   const fixedConfig: Config = {
     ...runtimeConfig,
     storage: {
-      dataDir: path.join(projectRoot, "data", "raw_fragments.lance"),
+      dataDir: path.join(projectRoot, "data", "raw_fragments_db.lance"),
       archiveDir: path.join(projectRoot, "archive"),
       memoryMdPath: path.join(projectRoot, "DREAM_MEMORY.md"),
       lockFilePath: path.join(projectRoot, "data", ".dream_process.lock")

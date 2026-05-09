@@ -106,8 +106,13 @@ export class DreamLoop {
    * 执行做梦
    * 循环处理所有未做梦的碎片，直到全部处理完
    * 支持断点续传：崩溃后可从上次位置恢复
+   *
+   * @param force 跳过定时检查，强制执行
+   * @param startTimestamp 强制起始时间戳（用于 force-dream.js 强制从指定位置重跑）。
+   *                       传入具体数值时优先于此参数，忽略 checkpoint；
+   *                       不传（undefined）时使用 checkpoint，实现断点续传。
    */
-  async run(force = false): Promise<DreamResult> {
+  async run(force = false, startTimestamp?: number): Promise<DreamResult> {
     const startTime = Date.now();
     this.eventLogger.event("process_start", `force=${force}`);
 
@@ -125,12 +130,18 @@ export class DreamLoop {
     }
 
     // ===== 断点续传：加载 checkpoint =====
+    // startTimestamp 有具体值（哪怕是 0）→ 强制从指定位置重跑，忽略 checkpoint
+    // startTimestamp 为 undefined → 使用 checkpoint，实现崩溃恢复
     const checkpoint = this.checkpointStore.load();
     let lastProcessedTimestamp = 0;
     let batchCount = 0;
     let totalProcessed = 0;
 
-    if (checkpoint) {
+    if (startTimestamp != null) {
+      // 强制起始：force-dream.js 场景，忽略 checkpoint，从头/从指定位置开始
+      lastProcessedTimestamp = startTimestamp;
+      console.log(`[DreamLoop] 强制起始模式，忽略 checkpoint，startTimestamp=${startTimestamp}`);
+    } else if (checkpoint) {
       lastProcessedTimestamp = checkpoint.lastProcessedTimestamp;
       batchCount = checkpoint.batchCount;
       totalProcessed = checkpoint.totalProcessed;
@@ -146,18 +157,24 @@ export class DreamLoop {
 
     // 循环处理所有未做梦的碎片（每批独立容错，失败不影响其他批次）
     while (true) {
-      // 不再传 timestamp 过滤：
-      // - markDreamed 标签是已处理的唯一事实来源
-      // - timestamp 过滤在第二次调用时会导致 LanceDB 全表扫描 hang
-      // - 崩溃重启后碎片会被重新处理（标记检查会跳过已处理），比"跳过后续碎片"安全得多
-      const queryStart = Date.now();
-      const fragments = await this.fragmentStore.getUndreamed(
-        BATCH_SIZE,
-        undefined,
-        true,
-        "after"
-      );
-      this.eventLogger.queryFragments(fragments.length, Date.now() - queryStart);
+      // getUndreamed 也纳入 try 保护：若查询超时/报错（如 LanceDB 全表扫描 hang），
+      // 异常不会冒泡导致整个 run() 崩溃，而是继续重试或等待，避免"只跑两批就停止"的问题。
+      let fragments: import("../data/fragments").Fragment[] = [];
+      try {
+        const queryStart = Date.now();
+        fragments = await this.fragmentStore.getUndreamed(
+          BATCH_SIZE,
+          lastProcessedTimestamp || undefined,  // 用时间游标跳过已处理碎片，undefined 时从头开始
+          true,
+          "after"
+        );
+        this.eventLogger.queryFragments(fragments.length, Date.now() - queryStart);
+      } catch (e: any) {
+        console.error(`[DreamLoop] getUndreamed 查询失败: ${e?.message}，${this.config.batchIntervalMs / 1000}s 后重试...`);
+        await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
+        continue; // 继续下一轮循环重试
+      }
+
       if (fragments.length === 0) {
         console.log('[DreamLoop] 所有碎片已处理完毕');
         break;
@@ -226,17 +243,8 @@ export class DreamLoop {
         const lastFragment = fragments[fragments.length - 1];
         totalProcessed += fragments.length;
 
-        // 先更新 checkpoint，确保即使 markDreamed 前崩溃，下一轮也从这批重新开始
-        lastProcessedTimestamp = lastFragment.timestamp;
-        this.checkpointStore.save({
-          lastProcessedTimestamp,
-          lastProcessedId: lastFragment.id,
-          batchCount,
-          totalProcessed,
-          startedAt: Date.now(),
-          updatedAt: Date.now()
-        });
-
+        // 先 markDreamed（幂等操作），成功后再保存 checkpoint
+        // 如果 markDreamed 失败，不更新 checkpoint，下次重试同一批
         console.log(`[DreamLoop] >>> markDreamed called: ${uniqueProcessedIds.length} ids, first: ${uniqueProcessedIds[0] || 'none'}`);
         try {
           await this.fragmentStore.markDreamed(uniqueProcessedIds);
@@ -247,6 +255,17 @@ export class DreamLoop {
           this.eventLogger.markDreamed(uniqueProcessedIds.length, false, e.message);
           throw e;
         }
+
+        // markDreamed 成功后才更新 checkpoint
+        lastProcessedTimestamp = lastFragment.timestamp;
+        this.checkpointStore.save({
+          lastProcessedTimestamp,
+          lastProcessedId: lastFragment.id,
+          batchCount,
+          totalProcessed,
+          startedAt: Date.now(),
+          updatedAt: Date.now()
+        });
 
         totalAdded += addedThisBatch;
         this.eventLogger.l2Write(addedThisBatch, `skip_existing=${skippedExisting}, skip_internal=${skippedInternal}`);

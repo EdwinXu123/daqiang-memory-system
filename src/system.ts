@@ -235,6 +235,9 @@ export class MemorySystem {
     try {
       // 截断长内容(nomic-embed-text 最大 512 tokens,约 2000 字符)
       const MAX_CONTENT_LENGTH = 2000;
+      if (params.content.length > MAX_CONTENT_LENGTH) {
+        console.warn(`[MemorySystem] 内容长度 ${params.content.length} 超过 ${MAX_CONTENT_LENGTH}，已截断`);
+      }
       const content = params.content.length > MAX_CONTENT_LENGTH
         ? params.content.slice(0, MAX_CONTENT_LENGTH)
         : params.content;
@@ -477,10 +480,8 @@ export class MemorySystem {
   async redreamAll(): Promise<{ cleared: number; triggered: boolean }> {
     // 1. 获取所有碎片,筛选出已做梦的
     const table = await this.db.getFragmentsTable();
-    const all = await (table as any).query().where('true').limit(100000).toArray();
-    const dreamedIds = all
-      .filter((r: any) => Array.isArray(r.tags) && r.tags.includes("dreamed"))
-      .map((r: any) => r.id);
+    const all = await (table as any).query().where('is_dreamed = true').limit(100000).toArray();
+    const dreamedIds = all.map((r: any) => r.id);
 
     console.log(`[MemorySystem] redreamAll: 找到 ${dreamedIds.length} 条已做梦碎片,清除 dreamed 标记...`);
 

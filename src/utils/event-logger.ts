@@ -25,6 +25,18 @@ function cstDate(): string {
   return now.toISOString().slice(0, 10).replace(/-/g, "");
 }
 
+/**
+ * 标准 CSV 字段转义：字段含逗号/换行/双引号时用双引号包裹，字段内双引号转成 ""
+ */
+function escapeCSVField(field: string): string {
+  if (field === null || field === undefined) return "";
+  const str = String(field);
+  if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+    return '"' + str.replace(/"/g, '""') + '"';
+  }
+  return str;
+}
+
 export type DreamEvent =
   | "batch_start"
   | "llm_call"
@@ -87,9 +99,9 @@ export class DreamEventLogger {
       record.event,
       record.batch ?? "",
       record.fragments ?? "",
-      (record.detail ?? "").replace(/,/g, ";"),
+      escapeCSVField(record.detail ?? ""),
       record.duration_ms ?? "",
-      (record.error ?? "").replace(/,/g, ";").replace(/\n/g, " | "),
+      escapeCSVField(record.error ?? ""),
     ].join(",");
     this.writeStream!.write(row + "\n");
   }

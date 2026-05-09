@@ -19,12 +19,14 @@ export interface BM25Config {
   k1?: number;       // 词频饱和度参数，默认 1.5
   b?: number;        // 长度归一化参数，默认 0.75
   minTermLength?: number;  // 最小词长，默认 2
+  maxDocuments?: number;   // 最大文档数，默认 10000，超过触发 LRU 淘汰
 }
 
 const DEFAULT_CONFIG: Required<BM25Config> = {
   k1: 1.5,
   b: 0.75,
-  minTermLength: 2
+  minTermLength: 2,
+  maxDocuments: 10000
 };
 
 /**
@@ -85,6 +87,7 @@ export class BM25Retriever {
   private documents: Map<string, DocumentIndex> = new Map();
   private idfCache: Map<string, number> = new Map();
   private dirty: boolean = false;  // IDF 缓存是否失效
+  private insertionOrder: string[] = [];  // 记录插入顺序，用于 LRU 淘汰
 
   constructor(config: BM25Config = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -94,8 +97,27 @@ export class BM25Retriever {
    * 添加文档
    */
   addDocument(id: string, content: string): void {
+    // 如果文档已存在，先删除（更新场景）
+    if (this.documents.has(id)) {
+      const existingIdx = this.insertionOrder.indexOf(id);
+      if (existingIdx !== -1) {
+        this.insertionOrder.splice(existingIdx, 1);
+      }
+    }
+
+    // 检查是否超过最大文档数限制
+    if (this.documents.size >= this.config.maxDocuments) {
+      // LRU 淘汰：移除最旧的文档
+      const oldestId = this.insertionOrder.shift();
+      if (oldestId) {
+        this.documents.delete(oldestId);
+        this.dirty = true;
+        console.warn(`[BM25] 文档数超限(${this.config.maxDocuments})，LRU 淘汰: ${oldestId}`);
+      }
+    }
+
     const tokens = tokenize(content).filter(t => t.length >= this.config.minTermLength);
-    
+
     // 统计词频
     const tokenFreq = new Map<string, number>();
     for (const token of tokens) {
@@ -111,6 +133,7 @@ export class BM25Retriever {
     };
 
     this.documents.set(id, doc);
+    this.insertionOrder.push(id);
     this.dirty = true;  // 标记需要重新计算 IDF
   }
 

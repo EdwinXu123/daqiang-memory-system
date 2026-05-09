@@ -74,12 +74,13 @@ export class HybridRetrieval {
     const mainResults = await this.searchMainLayers(query, queryEmbedding, opts);
 
     let fallbackResults: Memory[] = [];
-    if (this.fragmentStore && mainResults.length < opts.limit! * 0.5) {
+    if (this.fragmentStore) {
       fallbackResults = await this.searchLayer4Fallback(query, queryEmbedding, opts.limit!);
     }
 
     const merged = this.mergeWithFallback(mainResults, fallbackResults);
-    const reranked = this.mmrRerank(merged, queryEmbedding, opts.limit!);
+    const boosted = this.boostL4Results(merged, query, queryEmbedding);
+    const reranked = this.mmrRerank(boosted, queryEmbedding, opts.limit!);
 
     return reranked;
   }
@@ -125,7 +126,8 @@ export class HybridRetrieval {
         tags: [],
         createdAt: r.timestamp,
         updatedAt: r.timestamp,
-        sourceFragments: []
+        sourceFragments: [],
+        layer: 4
       }));
     } catch (error) {
       console.error("[HybridRetrieval] Layer 4 fallback failed:", error);
@@ -451,6 +453,29 @@ export class HybridRetrieval {
     }
 
     return merged;
+  }
+
+  /**
+   * 对 L4 兜底结果做关键词匹配 boost
+   * L4 嵌入是伪嵌入（内容 hash），向量相似度无意义，用 queryEmbedding 替换伪嵌入，
+   * 使 MMR 重排时 cosineSimilarity = 1，L4 结果排在前面
+   */
+  private boostL4Results(results: Memory[], query: string, queryEmbedding: number[]): Memory[] {
+    const keywords = query.toLowerCase().split(/\s+/).filter(k => k.length > 1);
+    if (keywords.length === 0) {
+      return results;
+    }
+
+    return results.map(m => {
+      if ((m as any).layer === 4) {
+        return {
+          ...m,
+          embedding: queryEmbedding,
+          score: (m.score || 0) + (keywords.filter(k => (m.content || "").toLowerCase().includes(k)).length / keywords.length)
+        };
+      }
+      return m;
+    });
   }
 
   /**

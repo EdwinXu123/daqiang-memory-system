@@ -15,6 +15,16 @@ const DATA_DIR = path.join(__dirname, "..", "..", "data");
 const CSV_HEADER = "timestamp,model,operation,prompt_len,status,duration_ms,error\n";
 const RETAIN_DAYS = 7;  // 保留 7 天
 
+/** 标准 CSV 字段转义 */
+function escapeCSVField(field: string): string {
+  if (field === null || field === undefined) return "";
+  const str = String(field);
+  if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+    return '"' + str.replace(/"/g, '""') + '"';
+  }
+  return str;
+}
+
 // 获取当日日志文件路径
 function getTodayLogFile(): string {
   const now = new Date();
@@ -44,7 +54,7 @@ function logApiCall(model: string, operation: string, promptLen: number, status:
   try {
     const now = new Date();
     const timestamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
-    const line = [timestamp, model, operation, promptLen, String(status), durationMs, (error || '').replace(/[,\n]/g, ' ')].join(',');
+    const line = [timestamp, model, operation, promptLen, String(status), durationMs, escapeCSVField(error || '')].join(',');
     
     const logFile = getTodayLogFile();
     
@@ -122,16 +132,23 @@ export class OpenClawLLM implements LLMClient {
   }
 
   /**
-   * 调用主模型生成文本（带指数退避重试 + 429专项退避）
+   * 调用主模型生成文本（带指数退避重试 + 429专项退避 + 全局超时）
    */
   async complete(prompt: string, operation = "unknown"): Promise<string> {
     const maxRetries = 5;  // 最多5次重试
     const baseDelayMs = 1000;
+    const globalTimeoutMs = 120000;  // 全局超时 2 分钟
     const startTime = Date.now();
     let lastError = "";
 
     // 尝试主模型
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      // 检查全局超时
+      if (Date.now() - startTime > globalTimeoutMs) {
+        console.error(`[OpenClawLLM] 全局超时 ${globalTimeoutMs}ms 已超过，终止重试`);
+        throw new Error(`LLM 调用超时：已超过全局超时 ${globalTimeoutMs}ms`);
+      }
+
       if (attempt > 0) {
         const delay = this.getRetryDelay(attempt, baseDelayMs, lastError);
         console.log(`[OpenClawLLM] 主模型重试 ${attempt}/${maxRetries}，等待 ${delay}ms...`);
@@ -269,13 +286,23 @@ export class OpenClawLLM implements LLMClient {
           }
         });
       });
-      // 超时控制：timeout=0 表示不限制等待时间
+      // 超时控制：使用 setTimeout + req.destroy() 可靠终止请求
+      // timedOut 必须声明在 if 外层，让 error handler 能访问
+      let timedOut = false;
       if (this.requestTimeoutMs > 0) {
-        req.setTimeout(this.requestTimeoutMs, () => {
-          req.destroy(new Error(`LLM API timeout after ${this.requestTimeoutMs}ms`));
-        });
+        const timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(`LLM API timeout after ${this.requestTimeoutMs}ms`));
+          // 确保连接被关闭，防止 callback 继续执行
+          try { req.destroy(); } catch { /* ignore */ }
+        }, this.requestTimeoutMs);
+        req.once('close', () => clearTimeout(timer));
       }
-      req.on('error', reject);
+      req.on('error', (err) => {
+        // 如果已经因超时 reject 了，忽略后续 error（destroy 后会有 ECONNRESET）
+        if (timedOut) return;
+        reject(err);
+      });
       req.write(postData);
       req.end();
     });

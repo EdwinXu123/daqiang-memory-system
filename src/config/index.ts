@@ -18,7 +18,7 @@ function reloadDotEnv(): void {
 }
 
 // 相对于 dist/config/ 的 data 目录路径
-const DATA_DIR = path.join(__dirname, "..", "..", "data", "raw_fragments.lance");
+const DATA_DIR = path.join(__dirname, "..", "..", "data", "raw_fragments_db.lance");
 const ARCHIVE_DIR = path.join(__dirname, "..", "..", "archive");
 const MEMORY_MD_PATH = path.join(__dirname, "..", "..", "DREAM_MEMORY.md");
 
