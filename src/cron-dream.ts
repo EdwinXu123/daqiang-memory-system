@@ -9,6 +9,11 @@ import * as path from "path";
 import * as fs from "fs";
 import { acquireDreamLock, releaseDreamLock } from "./dreaming/lock";
 
+// OpenClaw Gateway 配置（用于发送报告）
+const GATEWAY_URL = process.env.OPENCLAW_GATEWAY_URL || "http://127.0.0.1:18789";
+const GATEWAY_TOKEN = process.env.OPENCLAW_GATEWAY_TOKEN || "";
+const FEISHU_TARGET = process.env.OPENCLAW_FEISHU_TARGET || "ou_f151193b45187b8848c29463def4ef78";
+
 // 设置工作目录到项目根目录（确保路径正确）
 const projectRoot = path.join(__dirname, "..");
 process.chdir(projectRoot);
@@ -81,6 +86,52 @@ function removeTriggerFile(): void {
   }
 }
 
+interface DreamResult {
+  triggered: boolean;
+  pruned: number;
+  demoted: number;
+  added: number;
+  processedFragments: number;
+  durationMs: number;
+}
+
+async function notifyOpenClawFeishu(result: DreamResult): Promise<void> {
+  if (!GATEWAY_TOKEN) {
+    console.warn("[cron-dream] OPENCLAW_GATEWAY_TOKEN not set, skip notification");
+    return;
+  }
+
+  const durationSec = Math.round(result.durationMs / 1000);
+  const msg = `🧠 做梦报告\n\n• 处理碎片：${result.processedFragments} 条\n• 新增记忆：+${result.added} 条\n• 淘汰/降级：${result.pruned}/${result.demoted}\n• 耗时：${durationSec} 秒\n\n✅ Dream Loop 完成`;
+
+  try {
+    const res = await fetch(`${GATEWAY_URL}/tools/invoke`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${GATEWAY_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        tool: "message",
+        action: "send",
+        args: {
+          channel: "feishu",
+          target: FEISHU_TARGET,
+          message: msg,
+        },
+      }),
+    });
+    const data = await res.json() as any;
+    if (data.ok) {
+      console.log("[cron-dream] Feishu notification sent successfully");
+    } else {
+      console.error("[cron-dream] Feishu notification failed:", data.error?.message);
+    }
+  } catch (e: any) {
+    console.error("[cron-dream] Failed to send Feishu notification:", e.message);
+  }
+}
+
 async function runDream() {
   console.log("[cron-dream] Starting dream in isolated process...");
   console.log("[cron-dream] PID:", process.pid);
@@ -131,6 +182,10 @@ async function runDream() {
       status: "completed",
       fragmentCount: result.processedFragments
     });
+
+    // 发送飞书报告
+    await notifyOpenClawFeishu(result);
+
     removeTriggerFile(); // completed 后立即删除；running/failed 状态继续保留文件
 
     console.log("[cron-dream] Done");

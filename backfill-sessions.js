@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const MEMORY_SYSTEM_ROOT = '/Users/edwin/memory-system';
+const MEMORY_SYSTEM_ROOT = '/Users/edwin/Project/memory-system';
 const sessionsDir = '/Users/edwin/.openclaw/agents/main/sessions';
 
 async function backfill() {

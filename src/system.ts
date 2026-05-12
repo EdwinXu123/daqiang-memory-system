@@ -229,6 +229,7 @@ export class MemorySystem {
     sessionId: string;
     from: string;
     timestamp: number;
+    agent?: string;
   }): Promise<string> {
     this.ensureInitialized();
 
@@ -246,7 +247,8 @@ export class MemorySystem {
         ...params,
         content,
         embedding,
-        tags: []
+        tags: [],
+        agent: params.agent,
       });
 
       return id;
@@ -263,7 +265,7 @@ export class MemorySystem {
    * @param limit - 返回数量限制
    * @returns 记忆内容数组
    */
-  async retrieve(query: string, limit: number = 10): Promise<string[]> {
+  async retrieve(query: string, limit: number = 10): Promise<Array<{content: string, agent: string}>> {
     this.ensureInitialized();
 
     try {
@@ -301,24 +303,27 @@ export class MemorySystem {
         }
       }
 
-      // 6. L3 被搜到 → 异步恢复回 L2
+      // 6. L3 被搜到 → 恢复回 L2（等完成再返回，避免连接提前关闭）
       const layer3Results = reranked.filter(r => (r as any).layer === 3);
-      for (const r of layer3Results) {
+      await Promise.all(layer3Results.map(r =>
         this.restoreFromLayer3(r).catch(err => {
           console.error("[MemorySystem] L3 恢复失败:", err);
-        });
-      }
+        })
+      ));
 
-      // 7. 路 B:L4 兜底搜到的碎片 → 即时晋级 L2(异步,不阻塞检索)
+      // 7. 路 B:L4 兜底搜到的碎片 → 即时晋级 L2（等完成再返回，避免连接提前关闭）
       const layer4Results = reranked.filter(r => (r as any).layer === 4);
-      for (const r of layer4Results) {
+      await Promise.all(layer4Results.map(r =>
         this.promoteFragmentFromLayer4(r).catch(err => {
           console.error("[MemorySystem] L4 即时晋级失败:", err);
-        });
-      }
+        })
+      ));
 
-      // 7. 返回记忆内容
-      return reranked.map(r => r.content);
+      // 7. 返回记忆内容（含 agent 标签）
+      return reranked.map(r => ({
+        content: r.content,
+        agent: (r as any).agent ?? "unknown"
+      }));
     } catch (error) {
       console.error("[MemorySystem] retrieve failed:", error);
       throw error;

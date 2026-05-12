@@ -116,18 +116,22 @@ export class HybridRetrieval {
     }
 
     try {
+      // 用 FTS 检索，不依赖 embedding 质量
       const results = await this.fragmentStore.searchHybrid(queryEmbedding, query, limit);
 
+      // combinedScore 范围 0.5-1.0，代表向量(70%)+FTS(30%)的真实混合相关性
+      // MMR 直接用它作为 relevance 信号，不再用 boost 公式绕弯
       return results.map((r: any) => ({
         id: r.id,
         content: r.content,
         embedding: r.embedding,
-        score: 5,
+        score: r.combinedScore ?? 0.5,
         tags: [],
         createdAt: r.timestamp,
         updatedAt: r.timestamp,
         sourceFragments: [],
-        layer: 4
+        layer: 4,
+        agent: r.agent ?? "unknown"
       }));
     } catch (error) {
       console.error("[HybridRetrieval] Layer 4 fallback failed:", error);
@@ -499,6 +503,16 @@ export class HybridRetrieval {
         let relevance = 0;
         if (m.embedding && m.embedding.length > 0) {
           relevance = this.cosineSimilarity(queryEmbedding, m.embedding);
+        }
+        // L4: combinedScore 范围约 0.5-1.0（sigmoid 归一化后的 BM25 + 标准化向量分）
+        // 用 combinedScore 直接作为 relevance，0.5 以下说明 FTS 和向量都没命中
+        if ((m as any).layer === 4 && typeof (m as any).score === 'number') {
+          const combinedScore = (m as any).score;
+          if (combinedScore >= 0.5) {
+            relevance = combinedScore; // 0.5~1.0
+          } else {
+            relevance = 0.3; // 分数低于 0.5 的降权
+          }
         }
 
         let diversity = 1;
