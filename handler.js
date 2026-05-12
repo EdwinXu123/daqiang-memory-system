@@ -29,7 +29,7 @@ const SAVED_ID_QUEUE = [];
 const MAX_SAVED_IDS = 50000;
 const lastProcessedTimestamp = new Map();
 const TIMESTAMP_FILE = path.join(__dirname, "last_processed_timestamp.json");
-const MEMORY_SYSTEM_ROOT = "/Users/edwin/memory-system";
+const MEMORY_SYSTEM_ROOT = "/Users/edwin/Project/memory-system";
 let embeddingServiceSingleton = null;
 
 // 加载上次保存的时间戳（持久化，重启后恢复）
@@ -278,7 +278,7 @@ async function ensureDb() {
     FragmentStore = memorySystem.FragmentStore;
     EmbeddingService = memorySystem.EmbeddingService;
     createLanceDBClient = memorySystem.createLanceDBClient;
-    const dbPath = path.join(MEMORY_SYSTEM_ROOT, "data", "raw_fragments.lance");
+    const dbPath = path.join(MEMORY_SYSTEM_ROOT, "data", "raw_fragments_db.lance");
     lancedbClient = await createLanceDBClient(dbPath);
     return lancedbClient;
   } catch (error) {

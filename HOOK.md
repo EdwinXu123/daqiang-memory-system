@@ -34,7 +34,7 @@ metadata:
 - **路径**：`/Users/edwin/.openclaw/agents/main/sessions/*.jsonl`
 - **增量**：只处理 `timestamp > 上次处理时间` 的消息
 - **持久化**：`last_processed_timestamp.json`（重启后恢复）
-- **依赖路径**：`memory-system` 读取自 `/Users/edwin/memory-system`（skill 目录的兄弟目录）
+- **依赖路径**：`memory-system` 读取自 `~/Project/memory-system`（skill 目录的兄弟目录）
 
 ## user 消息过滤（跳过）
 
