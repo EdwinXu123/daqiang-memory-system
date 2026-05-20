@@ -29,7 +29,19 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-export function acquireDreamLock(lockFilePath: string, pid: number = process.pid): boolean {
+// 默认锁过期时间：2小时（进程卡死时基于 mtime 兜底清理）
+const DEFAULT_LOCK_TTL_MS = 2 * 60 * 60 * 1000;
+
+function isLockStale(lockFilePath: string, ttlMs: number): boolean {
+  try {
+    const stat = fs.statSync(lockFilePath);
+    return Date.now() - stat.mtimeMs > ttlMs;
+  } catch {
+    return false;
+  }
+}
+
+export function acquireDreamLock(lockFilePath: string, pid: number = process.pid, ttlMs: number = DEFAULT_LOCK_TTL_MS): boolean {
   try {
     const dir = path.dirname(lockFilePath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -40,13 +52,19 @@ export function acquireDreamLock(lockFilePath: string, pid: number = process.pid
     return true;
   } catch {
     const existing = parseLockPayload(lockFilePath);
-    if (existing && !isProcessAlive(existing.pid)) {
+    // 两个条件认为锁已失效，可以抢：
+    // 1. 原进程已不存在（pid 无效）
+    // 2. 原进程还存在，但锁文件 mtime 超过 ttl（进程卡死超过阈值）
+    const processGone = !existing || !isProcessAlive(existing.pid);
+    const lockExpired = isLockStale(lockFilePath, ttlMs);
+    if (processGone || lockExpired) {
       try {
-        fs.unlinkSync(lockFilePath); // 发现僵尸锁时主动清理，避免永远无法启动做梦
+        fs.unlinkSync(lockFilePath);
+        console.log(`[Lock] 清理过期锁: processGone=${processGone}, lockExpired=${lockExpired}`);
       } catch {
         return false;
       }
-      return acquireDreamLock(lockFilePath, pid);
+      return acquireDreamLock(lockFilePath, pid, ttlMs);
     }
     return false;
   }
