@@ -16,13 +16,16 @@
 import { LanceDBClient } from "./data/lancedb";
 import { FragmentStore } from "./data/fragments";
 import { FragmentSignalStore } from "./data/fragment-signals";
+import { SessionSummaryStore } from "./data/session-summary";
 import { MemoryStore } from "./data/memory-store";
 import { ArchiveStore } from "./data/archive";
 import { MemoryMDStore } from "./data/memory-md";
+import { ProfileStore } from "./data/profile";
 import { EmbeddingService } from "./embedding";
 import { HybridRetrieval } from "./retrieval/hybrid";
 import { MMRReranker } from "./retrieval/rerank";
 import { DreamLoop } from "./dreaming/dreamloop";
+import { SessionSummarizer } from "./summarization/session-summarizer";
 import { DreamingService } from "./dreaming/consolidate";
 import { DreamEventLogger } from "./utils/event-logger";
 import { SynapsePruner } from "./dreaming/pruner";
@@ -71,6 +74,10 @@ export class MemorySystem {
   private retrieval: HybridRetrieval;
   private reranker: MMRReranker;
   private signalStore: FragmentSignalStore;
+  private sessionSummaryStore: SessionSummaryStore;
+  private profileStore: ProfileStore;
+  private sessionSummarizer: SessionSummarizer;
+  private llmClient: OpenClawLLM;
   private dreamLoop: DreamLoop;
   private cronScheduler: CronScheduler;
   private config: Config;
@@ -102,6 +109,10 @@ export class MemorySystem {
     });
     this.archives = new ArchiveStore(this.db);  // Layer 3 使用 LanceDB
     this.signalStore = new FragmentSignalStore(this.db);  // 碎片召回信号表
+    this.sessionSummaryStore = new SessionSummaryStore(this.db);  // 会话摘要表
+
+    // 用户画像
+    this.profileStore = new ProfileStore(this.db);
 
     // 2.5 初始化 Layer 1(缓存层)并连接到 Layer 2
     this.memoryMD = new MemoryMDStore({
@@ -134,6 +145,7 @@ export class MemorySystem {
 
     // 5. 初始化做梦整理层
     const llm = new OpenClawLLM();
+    this.llmClient = llm;  // 保存引用供 summarizer 使用
     const eventLogger = new DreamEventLogger();
     const dreamingService = new DreamingService(llm, this.embedding, eventLogger);
     const pruner = new SynapsePruner({
@@ -154,10 +166,14 @@ export class MemorySystem {
         maxMemoryLines: this.config.dreaming.maxMemoryLines,
         scheduledHour: this.config.dreaming.scheduledHour,
         memoryMdPath: this.config.storage.memoryMdPath,
-        dataDir: this.config.storage.dataDir
+        dataDir: this.config.storage.dataDir,
+        dreaming: { ttlDays: this.config.dreaming.ttlDays ?? 180 }
       },
       eventLogger
     );
+
+    // 5.5 初始化会话摘要器（llmClient 已在上面赋值）
+    this.sessionSummarizer = new SessionSummarizer(llm);
 
     // 6. 初始化定时调度器
     this.cronScheduler = new CronScheduler({}, async (job) => {
@@ -195,6 +211,9 @@ export class MemorySystem {
     try {
       await this.db.connect();
       await this.db.init();
+
+      // 初始化 ProfileStore 表
+      await this.profileStore.init();
 
       // 同步 Layer 1 缓存
       await this.memories.syncToLayer1();
@@ -663,6 +682,60 @@ export class MemorySystem {
     return this.dreamLoop;
   }
 
+  /**
+   * 生成会话摘要（供 hook 在 session 结束时调用）
+   * @param messages session 消息列表
+   * @param sessionId 关联的 session ID
+   * @param durationSecs 对话时长（秒）
+   * @param startAt 开始时间戳
+   */
+  async generateSessionSummary(
+    messages: Array<{ role: string; text: string; timestamp?: number }>,
+    sessionId: string,
+    durationSecs: number,
+    startAt: number
+  ): Promise<{ summary: string; topics: string[]; isImportant: boolean } | null> {
+    const result = await this.sessionSummarizer.summarize(messages, sessionId, durationSecs, startAt);
+    if (!result) return null;
+
+    // 尝试生成 embedding
+    let embedding: number[] | undefined;
+    try {
+      const emb = await this.embedding.embed(result.summary);
+      embedding = emb;
+    } catch {
+      // embedding 失败不影响摘要本身
+    }
+
+    // 存储到 session_summaries 表
+    await this.sessionSummaryStore.add(
+      {
+        content: result.summary,
+        sessionId,
+        messageCount: messages.length,
+        durationSecs,
+        startAt,
+        endAt: startAt + durationSecs * 1000,
+        topics: result.topics,
+        isImportant: result.isImportant,
+      },
+      embedding
+    );
+
+    return {
+      summary: result.summary,
+      topics: result.topics,
+      isImportant: result.isImportant,
+    };
+  }
+
+  /**
+   * 获取会话摘要统计
+   */
+  async getSessionSummaryStats(): Promise<{ totalCount: number }> {
+    return this.sessionSummaryStore.getStats();
+  }
+
   async close(): Promise<void> {
     try {
       // 停止定时调度器
@@ -715,6 +788,58 @@ export class MemorySystem {
     ) {
       console.log(`[MemorySystem] Dreaming 配置热更新: scheduledMode ${prev.scheduledMode}->${next.scheduledMode}, scheduledHour ${prev.scheduledHour}->${next.scheduledHour}`);
     }
+  }
+
+  private isDreamProcessRunning(): boolean {
+    if (Date.now() < this.dreamSpawnGuardUntil) return true;
+    return isDreamRunning(this.config.storage.lockFilePath);
+  }
+
+  // ==================== ProfileStore API ====================
+
+  /**
+   * 获取用户画像 facets（按类型）
+   */
+  async getProfileFacets(type?: string): Promise<any[]> {
+    this.ensureInitialized();
+    if (type) {
+      return await this.profileStore.getByType(type as any);
+    }
+    return await this.profileStore.getActive();
+  }
+
+  /**
+   * 渲染用户画像为 Markdown 上下文
+   */
+  async getProfileContext(): Promise<string> {
+    this.ensureInitialized();
+    const facets = await this.profileStore.getActive();
+    return this.profileStore.renderContext(facets);
+  }
+
+  /**
+   * 手动设置 facet 的用户状态
+   */
+  async setProfileFacetState(key: string, userState: "auto" | "pinned" | "forgotten"): Promise<void> {
+    this.ensureInitialized();
+    await this.profileStore.setUserState(key, userState);
+  }
+
+  /**
+   * 从现有 Memories 中批量提取并更新画像
+   */
+  async rebuildProfileFromMemories(): Promise<number> {
+    this.ensureInitialized();
+    const memories = await this.memories.getAll();
+    return await this.profileStore.extractAndUpsertFromMemories(memories);
+  }
+
+  /**
+   * 清理低稳定性 facets
+   */
+  async pruneLowStability(threshold?: number): Promise<number> {
+    this.ensureInitialized();
+    return await this.profileStore.pruneBelowStability(threshold ?? 0.3);
   }
 
   private isDreamProcessRunning(): boolean {
