@@ -971,6 +971,7 @@ await this.conn.execute(`
 | 4 | EventStore 实现 | `src/data/event-store.ts` |
 | 4 | EventExtractor 实现 | `src/dreaming/event-extractor.ts` |
 | 4 | MemorySystem 集成 | `src/system.ts` |
+| 4 | DreamLoop 自动触发事件提取 | `src/dreaming/dreamloop.ts` |
 
 ### Phase 4: 集成测试与清理（预计 0.5 天）
 
