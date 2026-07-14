@@ -175,7 +175,8 @@ export class MemorySystem {
         dataDir: this.config.storage.dataDir,
         dreaming: { ttlDays: this.config.dreaming.ttlDays ?? 180 }
       },
-      eventLogger
+      eventLogger,
+      this.eventStore  // 改造4:传入 eventStore 用于事件提取
     );
 
     // 5.5 初始化会话摘要器（llmClient 已在上面赋值）

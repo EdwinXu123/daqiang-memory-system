@@ -10,6 +10,7 @@ import { ArchiveStore } from "../data/archive";
 import { DreamingService } from "./consolidate";
 import { SynapsePruner } from "./pruner";
 import { FragmentSignalStore } from "../data/fragment-signals";
+import { EventStore } from "../data/event-store";
 import { CheckpointStore, DreamCheckpoint } from "../data/checkpoint";
 import { DreamEventLogger } from "../utils/event-logger";
 import * as fs from "fs";
@@ -49,6 +50,7 @@ export class DreamLoop {
   private config: any;
   private checkpointStore: CheckpointStore;
   private eventLogger: DreamEventLogger;
+  private eventStore?: EventStore;
 
   constructor(
     private fragmentStore: FragmentStore,
@@ -58,7 +60,8 @@ export class DreamLoop {
     private pruner: SynapsePruner,
     private signalStore: FragmentSignalStore,
     config: DreamConfig,
-    eventLogger?: DreamEventLogger
+    eventLogger?: DreamEventLogger,
+    eventStore?: EventStore
   ) {
     this.config = {
       scheduledMode: config.scheduledMode ?? "on",
@@ -67,10 +70,12 @@ export class DreamLoop {
       batchIntervalMs: config.batchIntervalMs ?? Math.max(0, (parseInt(process.env.DREAM_BATCH_INTERVAL_SEC || "30", 10) || 30) * 1000),
       scheduledHour: config.scheduledHour ?? 3,
       memoryMdPath: config.memoryMdPath ?? "MEMORY.md",
-      dataDir: config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md")
+      dataDir: config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md"),
+      ttlDays: config.dreaming?.ttlDays ?? 180
     };
     this.checkpointStore = new CheckpointStore(config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md"));
     this.eventLogger = eventLogger ?? new DreamEventLogger(this.config.dataDir);
+    this.eventStore = eventStore;
   }
 
   /**
@@ -200,10 +205,23 @@ export class DreamLoop {
           ...consolidated.flatMap(mem => mem.sourceFragments ?? [])
         ])];
 
+        // 获取新记忆的 signal 统计，传给 pruner 做加权
+        const newMemoryIdList = [...newMemoryIds];
+        let signalStats = new Map<string, { recallCount: number; uniqueQueries: number }>();
+        if (newMemoryIdList.length > 0) {
+          try {
+            signalStats = await this.signalStore.getSignalStatsBatch(newMemoryIdList);
+            console.log(`[DreamLoop] 信号统计已加载: ${newMemoryIdList.length} 条新记忆, ${signalStats.size} 条有信号`);
+          } catch (e: any) {
+            console.warn(`[DreamLoop] 信号统计加载失败: ${e.message}`);
+            signalStats = new Map();
+          }
+        }
+
         const { toKeep } = this.pruner.pruneWithSignals(
           consolidated,
           memories,
-          new Map(),
+          signalStats,
           this.config.maxMemoryLines,
           newMemoryIds
         );
@@ -280,6 +298,50 @@ export class DreamLoop {
 
       console.log(`[DreamLoop] 本批完成，等待 ${this.config.batchIntervalMs / 1000} 秒后继续下一批...`);
       await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
+    }
+
+    // Step 3: 事件提取 — 从所有已处理的碎片中提取 fact/decision/commitment/preference/question/foresight
+    if (this.eventStore && totalProcessed > 0) {
+      try {
+        const { EventExtractor } = await import("./event-extractor");
+        const extractor = new EventExtractor(this.eventStore, this.fragmentStore);
+        // 提取所有 dreamed 碎片的 ID（已做梦的）
+        const allDreamed = await this.fragmentStore.getUndreamed(99999, undefined, false, "after");
+        // 实际上需要的是所有 dreamed=true 的碎片，但 getUndreamed 过滤了 dreamed=true
+        // 改用 getAll 然后过滤
+        const allFrags = await this.fragmentStore.getAll();
+        const dreamedIds = allFrags.filter(f => f.isDreamed).map(f => f.id);
+        if (dreamedIds.length > 0) {
+          const extractedCount = await extractor.extractAndPersist(dreamedIds);
+          console.log(`[DreamLoop] 事件提取完成: ${extractedCount} 个新事件`);
+        }
+      } catch (e: any) {
+        console.warn(`[DreamLoop] 事件提取失败: ${e.message}`);
+      }
+    }
+
+    // Step 4: 过期碎片扫描（TTL 清理）
+    const expiredCandidates = await this.fragmentStore.getExpiredCandidates(this.config.ttlDays);
+    let expiredCount = 0;
+    if (expiredCandidates.length > 0) {
+      console.log(`[DreamLoop] 发现 ${expiredCandidates.length} 条过期候选碎片`);
+      const idsToExpire: string[] = [];
+      for (const frag of expiredCandidates) {
+        // 检查是否已被晋升为 Memory
+        const memories = await this.memoryStore.getAll();
+        const isPromoted = memories.some(m => (m.sourceFragments || []).includes(frag.id));
+        if (isPromoted) continue; // 已晋升为 Memory，不删
+        // 检查 recallCount
+        const stats = await this.signalStore.getSignalStats(frag.id);
+        if (stats.recallCount === 0) {
+          idsToExpire.push(frag.id);
+        }
+      }
+      if (idsToExpire.length > 0) {
+        await this.fragmentStore.markExpired(idsToExpire);
+        expiredCount = idsToExpire.length;
+        console.log(`[DreamLoop] 标记 ${expiredCount} 条碎片为过期`);
+      }
     }
 
     this.checkpointStore.clear();
