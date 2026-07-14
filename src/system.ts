@@ -21,6 +21,7 @@ import { MemoryStore } from "./data/memory-store";
 import { ArchiveStore } from "./data/archive";
 import { MemoryMDStore } from "./data/memory-md";
 import { ProfileStore } from "./data/profile";
+import { EventStore } from "./data/event-store";
 import { EmbeddingService } from "./embedding";
 import { HybridRetrieval } from "./retrieval/hybrid";
 import { MMRReranker } from "./retrieval/rerank";
@@ -76,6 +77,8 @@ export class MemorySystem {
   private signalStore: FragmentSignalStore;
   private sessionSummaryStore: SessionSummaryStore;
   private profileStore: ProfileStore;
+  private eventStore: EventStore;
+  private eventExtractor: any; // EventExtractor - lazy loaded to avoid circular deps
   private sessionSummarizer: SessionSummarizer;
   private llmClient: OpenClawLLM;
   private dreamLoop: DreamLoop;
@@ -113,6 +116,9 @@ export class MemorySystem {
 
     // 用户画像
     this.profileStore = new ProfileStore(this.db);
+
+    // 事件存储
+    this.eventStore = new EventStore(this.db);
 
     // 2.5 初始化 Layer 1(缓存层)并连接到 Layer 2
     this.memoryMD = new MemoryMDStore({
@@ -214,6 +220,9 @@ export class MemorySystem {
 
       // 初始化 ProfileStore 表
       await this.profileStore.init();
+
+      // 初始化 EventStore 表
+      await this.eventStore.init();
 
       // 同步 Layer 1 缓存
       await this.memories.syncToLayer1();
@@ -840,6 +849,54 @@ export class MemorySystem {
   async pruneLowStability(threshold?: number): Promise<number> {
     this.ensureInitialized();
     return await this.profileStore.pruneBelowStability(threshold ?? 0.3);
+  }
+
+  // ==================== EventStore API ====================
+
+  /**
+   * 获取事件（按类型）
+   */
+  async getEvents(type?: string, limit: number = 50): Promise<any[]> {
+    this.ensureInitialized();
+    if (type) {
+      return await this.eventStore.getByType(type as any);
+    }
+    const all = await this.eventStore.getByType("fact");
+    const decisions = await this.eventStore.getByType("decision");
+    const commitments = await this.eventStore.getByType("commitment");
+    const preferences = await this.eventStore.getByType("preference");
+    return [...all, ...decisions, ...commitments, ...preferences].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+  }
+
+  /**
+   * 搜索事件
+   */
+  async searchEvents(query: string, limit: number = 20): Promise<any[]> {
+    this.ensureInitialized();
+    return await this.eventStore.search(query, limit);
+  }
+
+  /**
+   * 渲染事件为 Markdown
+   */
+  async getEventSummary(): Promise<string> {
+    this.ensureInitialized();
+    const all = await this.getEvents(undefined, 100);
+    return this.eventStore.renderEvents(all);
+  }
+
+  /**
+   * 从碎片中提取事件并持久化
+   * @param fragmentIds 碎片 ID 列表
+   */
+  async extractEventsFromFragments(fragmentIds: string[]): Promise<number> {
+    this.ensureInitialized();
+    // Lazy load EventExtractor to avoid circular import
+    const { EventExtractor } = await import("./dreaming/event-extractor");
+    if (!this.eventExtractor) {
+      this.eventExtractor = new EventExtractor(this.eventStore, this.fragments);
+    }
+    return await this.eventExtractor.extractAndPersist(fragmentIds);
   }
 
   private isDreamProcessRunning(): boolean {
