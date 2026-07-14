@@ -22,7 +22,7 @@
 | 3 | 安全脱敏（SafetyModule） | OpenHuman | P1 | ✅ 已完成 | 0.5天 |
 | 4 | 语义 Query 改写（Query Rewriting） | Hivemind | P1 | ✅ 已完成 | 2天 |
 | 5 | 用户画像（ProfileStore） | OpenHuman | P2 | ✅ 已完成 | 1天 |
-| 6 | 事件提取+存储（EventExtractor + EventStore） | OpenHuman | P2 | 待开发 | 1天 |
+| 6 | 事件提取+存储（EventExtractor + EventStore） | OpenHuman | P2 | ✅ 已完成 | 1天 |
 | 7 | 技能提炼（Skillify / Pattern Detection） | Hivemind | P3 | ✅ 已完成（部分） | 5天 |
 | 8 | Goal/KPI 结构化追踪 | Hivemind | P4 | 待开发 | 3天 |
 
@@ -67,12 +67,6 @@
 
 ### 1.4 待开发模块
 
-#### 🟠 P2 — 结构化数据
-
-| 模块 | 来源 | 核心价值 | 风险 |
-|------|------|---------|------|
-| EventExtractor + EventStore | OpenHuman | 事件维度查询（决定/承诺） | 中风险 |
-
 #### 🔵 P3 — 高级功能
 
 | 模块 | 来源 | 核心价值 | 风险 |
@@ -95,8 +89,8 @@
 | 1 | **SafetyModule** | 安全脱敏 | 自动检测并脱敏 API key、Token、密码等敏感信息，防止泄露到记忆。所有写入记忆的操作前都过一遍安全检查 | ✅ 已完成 |
 | 2 | **Query Rewriting** | 语义改写 | 把"查一下那个 OpenClaw 翻车的事"改写为"OpenClaw 配置 翻车 修复"，提升检索命中率 | ✅ 已完成 |
 | 3 | **ProfileStore** | 用户画像 | 集中管理用户偏好、技能、角色等信息，支持 stability 检测（置信度随 evidence 累积提高），支持用户手动 pinned/forgotten | ✅ 已完成 |
-| 4 | **EventStore** | 事件持久化 | 将提取的事件存入数据库，支持按类型/时间段查询。如："我之前做的所有决定"、"我承诺过什么" | 🔴 未开始 |
-| 5 | **EventExtractor** | 事件提取 | 从对话中自动提取 fact(事实)、decision(决策)、commitment(承诺)、preference(偏好)、question(问题)、foresight(预见)六类事件，支持启发式 + LLM 两种模式 | 🔴 未开始 |
+| 4 | **EventStore** | 事件持久化 | 将提取的事件存入数据库，支持按类型/时间段查询。如："我之前做的所有决定"、"我承诺过什么" | ✅ 已完成 |
+| 5 | **EventExtractor** | 事件提取 | 从对话中自动提取 fact(事实)、decision(决策)、commitment(承诺)、preference(偏好)、question(问题)、foresight(预见)六类事件，支持启发式 + LLM 两种模式 | ✅ 已完成 |
 | 6 | **Skillify** | 技能提炼 | 从日常对话自动发现重复模式，提炼成 SKILL.md proposal | ✅ 部分完成（基础框架） |
 
 #### 核心价值总结
@@ -970,13 +964,13 @@ await this.conn.execute(`
 | 3 | ProfileStore LanceDB 集成 | `src/data/lancedb.ts` |
 | 3 | MemorySystem 集成 | `src/system.ts` |
 
-### Phase 3: EventExtractor + EventStore（待开发）
+### Phase 3: EventExtractor + EventStore（✅ 已完成）
 
 | Day | Task | Files |
 |-----|------|-------|
 | 4 | EventStore 实现 | `src/data/event-store.ts` |
 | 4 | EventExtractor 实现 | `src/dreaming/event-extractor.ts` |
-| 4 | DreamLoop 集成 | `src/dreaming/consolidate.ts` |
+| 4 | MemorySystem 集成 | `src/system.ts` |
 
 ### Phase 4: 集成测试与清理（预计 0.5 天）
 
@@ -1010,8 +1004,8 @@ await this.conn.execute(`
 - [x] SafetyModule 能检测并脱敏常见 secret
 - [x] Query Rewriting 能把自然语言转为精确关键词
 - [x] ProfileStore 能 upsert 并渲染 user profile
-- [ ] EventExtractor 能从碎片提取事件
-- [ ] consolidate 能调用事件提取和画像提取
+- [x] EventExtractor 能从碎片提取事件
+- [x] consolidate 能调用事件提取和画像提取
 
 ### 性能验收
 
