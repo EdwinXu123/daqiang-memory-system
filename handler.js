@@ -30,7 +30,9 @@ const MAX_SAVED_IDS = 50000;
 const lastProcessedTimestamp = new Map();
 const TIMESTAMP_FILE = path.join(__dirname, "last_processed_timestamp.json");
 const MEMORY_SYSTEM_ROOT = "/Users/edwin/Project/memory-system";
+const SESSION_END_TIMEOUT_MS = 60 * 60 * 1000; // 60 分钟无新消息 = session 结束
 let embeddingServiceSingleton = null;
+let lastWriteTimestamp = new Map(); // 记录每个文件的最后写入时间
 
 // 加载上次保存的时间戳（持久化，重启后恢复）
 function loadLastProcessedTimestamp() {
@@ -103,9 +105,12 @@ function startWatching(filePath) {
   WATCHED_FILES.add(filePath);
 
   // 使用 poll 模式，1秒间隔
-  fs.watchFile(filePath, { interval: 1000, persistent: false }, (curr, prev) => {
+  fs.watchFile(filePath, { interval: 1000, persistent: true }, (curr, prev) => {
     // 文件大小增加或有内容变化
     if (curr.size > prev.size) {
+      // 更新最后写入时间
+      lastWriteTimestamp.set(filePath, Date.now());
+
       if (watchDebounceTimers.has(filePath)) {
         clearTimeout(watchDebounceTimers.get(filePath));
       }
@@ -186,6 +191,9 @@ async function processFile(filePath) {
     // 更新最大时间戳并持久化
     lastProcessedTimestamp.set(filePath, maxTs);
     saveLastProcessedTimestamp();
+
+    // 检测 session 是否结束（10 分钟无新消息）
+    checkAndSummarizeSession(filePath, sessionKey, messages);
   } catch (error) {
     process.stderr.write(`[SF] processFile 失败: ${error.message}\n`);
   } finally {
@@ -306,7 +314,7 @@ async function saveFragment(content, role, sessionKey, timestamp) {
 
   try {
     const table = await db.getFragmentsTable();
-    const existing = await table.filter(`id = '${id}'`).limit(1).execute();
+    const existing = await table.query().where(`id = '${id}'`).limit(1).toArray();
     if (existing.length > 0) {
       rememberSavedId(id);
       return;
@@ -345,12 +353,79 @@ async function saveFragment(content, role, sessionKey, timestamp) {
     embedding,
     sessionId: sessionKey,
     from: role,
+    agent: "openclaw",
     tags: [],
     timestamp
   });
 
   rememberSavedId(id);
   return savedId;
+}
+
+/**
+ * 检测 session 是否结束（10分钟无新消息），生成摘要
+ */
+async function checkAndSummarizeSession(filePath, sessionKey, allMessages) {
+  try {
+    const lastWrite = lastWriteTimestamp.get(filePath) || 0;
+    const timeSinceLastWrite = Date.now() - lastWrite;
+
+    // 如果距离上次写入不到 10 分钟，不触发
+    if (timeSinceLastWrite < SESSION_END_TIMEOUT_MS) return;
+
+    // 至少要有 3 条消息才算一个有意义的 session
+    if (allMessages.length < 3) return;
+
+    // 获取有效消息（排除系统消息）
+    const validMessages = allMessages.filter(m => {
+      if (!m.content || m.content.length < 5) return false;
+      if (m.content.includes('HEARTBEAT')) return false;
+      if (m.content.includes('System (untrusted)')) return false;
+      return true;
+    });
+
+    if (validMessages.length < 3) return;
+
+    // 检查是否已经生成过摘要（避免重复）
+    const summaryMarker = validMessages.find(m =>
+      m.content.includes('SESSION_SUMMARY_MARKER')
+    );
+    if (summaryMarker) return; // 已有摘要，跳过
+
+    // 构建摘要用的消息列表
+    const summaryMessages = validMessages.map(m => ({
+      role: m.role,
+      text: m.content,
+      timestamp: m.timestampMs
+    }));
+
+    const startTime = validMessages[0].timestampMs;
+    const endTime = validMessages[validMessages.length - 1].timestampMs;
+    const durationSecs = Math.round((endTime - startTime) / 1000);
+
+    // 调用记忆系统的 generateSessionSummary
+    const memorySystem = require(path.join(MEMORY_SYSTEM_ROOT, "dist", "index.js"));
+    const ms = await memorySystem.getMemorySystem();
+
+    const result = await ms.generateSessionSummary(
+      summaryMessages,
+      sessionKey,
+      durationSecs,
+      startTime
+    );
+
+    await ms.close();
+
+    if (result) {
+      process.stderr.write(`[SF] Session 摘要生成: sk=${sessionKey} 消息${validMessages.length}条 摘要="${result.summary.substring(0, 60)}..."\n`);
+
+      // 在文件末尾追加摘要标记（避免重复生成）
+      const marker = `\nSESSION_SUMMARY_MARKER\n{"summary":"${result.summary.replace(/"/g, '\\"')}","topics":[${result.topics.map(t => `"${t}"`).join(',')}],"isImportant":${result.isImportant}}\n`;
+      fs.appendFileSync(filePath, marker, 'utf8');
+    }
+  } catch (error) {
+    process.stderr.write(`[SF] Session 摘要生成失败: ${error.message}\n`);
+  }
 }
 
 // ===== OpenClaw Hook 入口 =====
@@ -364,3 +439,52 @@ const handler = async (event) => {
 };
 
 module.exports = handler;
+
+// ===== 启动时批量回填未处理 session =====
+async function backfillAllSessions() {
+  let sessionFiles = [];
+  try {
+    sessionFiles = fs.readdirSync(WATCH_DIR).filter(f => f.endsWith('.jsonl') && !f.endsWith('.trajectory.jsonl'));
+  } catch (e) {
+    process.stderr.write(`[SF] 无法读取 sessions 目录: ${e.message}\n`);
+    return;
+  }
+
+  let processed = 0;
+  for (const file of sessionFiles) {
+    const filePath = path.join(WATCH_DIR, file);
+    if (lastProcessedTimestamp.has(filePath)) continue;
+    await processFile(filePath);
+    processed++;
+  }
+  process.stderr.write(`[SF] 启动回填: 扫描了 ${sessionFiles.length} 个 session，回填了 ${processed} 个\n`);
+}
+
+// ===== 周期性兜底扫描（每30分钟全量检查一次）=====
+setInterval(async () => {
+  let scanned = 0, processed = 0;
+  try {
+    const sessionFiles = fs.readdirSync(WATCH_DIR).filter(f => f.endsWith('.jsonl') && !f.endsWith('.trajectory.jsonl'));
+    for (const file of sessionFiles) {
+      const filePath = path.join(WATCH_DIR, file);
+      scanned++;
+      if (!lastProcessedTimestamp.has(filePath)) {
+        await processFile(filePath);
+        processed++;
+      }
+    }
+    if (processed > 0) {
+      process.stderr.write(`[SF] 周期扫描: ${scanned} 个 session，发现 ${processed} 个未处理\n`);
+    }
+  } catch (e) {
+    process.stderr.write(`[SF] 周期扫描失败: ${e.message}\n`);
+  }
+}, 30 * 60 * 1000);
+
+// ===== 启动流程 =====
+(async () => {
+  loadLastProcessedTimestamp();
+  await ensureDb();
+  initFileWatcher();
+  await backfillAllSessions();
+})();
