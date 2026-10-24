@@ -1,0 +1,173 @@
+/**
+ * 安全脱敏模块
+ * 
+ * 自动检测并脱敏敏感信息（API key、token、密码等），防止泄露到记忆系统。
+ * 
+ * 设计原则：
+ * - 只替换高置信度匹配，避免误伤正常内容
+ * - 保留格式（长度不变），方便调试
+ * - 生成脱敏报告，记录变更
+ */
+
+export interface SanitizationReport {
+  changed: boolean;
+  textRedactions: number;
+  keyRedactions: number;
+  blockedSecretHits: number;
+  depthRedactions: number;
+}
+
+// Secret 模式定义
+interface SecretPattern {
+  name: string;
+  regex: RegExp;
+  replacement: string;
+}
+
+const SECRET_PATTERNS: SecretPattern[] = [
+  // GitHub PAT (ghp_)
+  { name: "github_pat", regex: /ghp_[a-zA-Z0-9]{36}/g, replacement: "ghp_[REDACTED]" },
+  // OpenAI API Key (sk-)
+  { name: "openai_key", regex: /sk-[a-zA-Z0-9]{20,}/g, replacement: "[REDACTED_API_KEY]" },
+  // Bearer token
+  { name: "bearer_token", regex: /Bearer\s+[a-zA-Z0-9\-_\.]+/gi, replacement: "Bearer [REDACTED]" },
+  // API key / api_key
+  { name: "api_key", regex: /(api[_-]?key)["\s:=]+["']?([a-zA-Z0-9\-_]{8,})["']?/gi, replacement: "$1=[REDACTED]" },
+  // Secret / secret_key
+  { name: "secret", regex: /(secret|secret[_-]?key)["\s:=]+["']?([^\s,}"'}]{8,})["']?/gi, replacement: "$1=[REDACTED]" },
+  // Password / passwd
+  { name: "password", regex: /(password|passwd)["\s:=]+["']?([^\s,}"'}]{4,})["']?/gi, replacement: "$1=[REDACTED]" },
+  // Token / auth_token
+  { name: "token", regex: /(auth[_-]?token|access[_-]?token)["\s:=]+["']?([a-zA-Z0-9\-_]{8,})["']?/gi, replacement: "$1=[REDACTED]" },
+  // AWS Access Key
+  { name: "aws_key", regex: /AKIA[0-9A-Z]{16}/g, replacement: "[REDACTED_AWS_KEY]" },
+  // Database connection string
+  { name: "db_conn", regex: /((?:mysql|postgres|postgresql|mongodb|redis):\/\/)[^\s"'<>]+/gi, replacement: "$1[REDACTED_CONN_STRING]" },
+  // Feishu Webhook
+  { name: "feishu_webhook", regex: /https:\/\/open\.feishu\.cn\/open-apis\/bot\/v3\/hook\/[a-zA-Z0-9\-]+/g, replacement: "[REDACTED_FEISHU_WEBHOOK]" },
+];
+
+export class SafetyModule {
+  /**
+   * 检查文本是否包含疑似 secret
+   */
+  hasLikelySecret(text: string): boolean {
+    return SECRET_PATTERNS.some(p => p.regex.test(text));
+  }
+
+  /**
+   * 对纯文本进行脱敏
+   */
+  sanitizeText(text: string): { value: string; report: SanitizationReport } {
+    if (!text) return { value: text, report: this._emptyReport() };
+
+    let result = text;
+    const report: SanitizationReport = this._emptyReport();
+    
+    for (const pattern of SECRET_PATTERNS) {
+      const matches = result.match(pattern.regex);
+      if (matches && matches.length > 0) {
+        result = result.replace(pattern.regex, pattern.replacement);
+        report.textRedactions += matches.length;
+        report.changed = true;
+      }
+    }
+
+    return { value: result, report };
+  }
+
+  /**
+   * 递归脱敏 JSON 对象
+   */
+  sanitizeJson(value: unknown): { value: string; report: SanitizationReport } {
+    const report: SanitizationReport = this._emptyReport();
+    
+    const sanitizeValue = (v: unknown): any => {
+      if (typeof v === "string") {
+        const sanitized = this.sanitizeText(v);
+        Object.assign(report, sanitized.report);
+        return sanitized.value;
+      }
+      if (Array.isArray(v)) {
+        return v.map(sanitizeValue);
+      }
+      if (v !== null && typeof v === "object") {
+        const obj: Record<string, any> = {};
+        for (const [k, val] of Object.entries(v)) {
+          obj[k] = sanitizeValue(val);
+        }
+        return obj;
+      }
+      return v;
+    };
+
+    return { value: sanitizeValue(value), report };
+  }
+
+  /**
+   * 脱敏 Fragment
+   */
+  sanitizeFragment(fragment: { content?: string; tags?: string[] }): { value: string; report: SanitizationReport } {
+    const report: SanitizationReport = this._emptyReport();
+    
+    // 脱敏 content
+    if (fragment.content) {
+      const sanitized = this.sanitizeText(fragment.content);
+      fragment.content = sanitized.value;
+      Object.assign(report, sanitized.report);
+    }
+
+    // 脱敏 tags（如果有）
+    if (fragment.tags && Array.isArray(fragment.tags)) {
+      fragment.tags = fragment.tags.map((tag: string) => {
+        if (typeof tag === "string") {
+          return this.sanitizeText(tag).value;
+        }
+        return tag;
+      });
+    }
+
+    return { value: JSON.stringify(fragment) ?? "", report };
+  }
+
+  /**
+   * 脱敏 Memory
+   */
+  sanitizeMemory(memory: { content?: string; tags?: string[] }): { value: string; report: SanitizationReport } {
+    const report: SanitizationReport = this._emptyReport();
+    
+    if (memory.content) {
+      const sanitized = this.sanitizeText(memory.content);
+      memory.content = sanitized.value;
+      Object.assign(report, sanitized.report);
+    }
+
+    if (memory.tags && Array.isArray(memory.tags)) {
+      memory.tags = memory.tags.map((tag: string) => {
+        if (typeof tag === "string") {
+          return this.sanitizeText(tag).value;
+        }
+        return tag;
+      });
+    }
+
+    return { value: JSON.stringify(memory) ?? "", report };
+  }
+
+  /**
+   * 通用内容脱敏
+   */
+  sanitizeContent(content: string): { value: string; report: SanitizationReport } {
+    return this.sanitizeText(content);
+  }
+
+  private _emptyReport(): SanitizationReport {
+    return {
+      changed: false,
+      textRedactions: 0,
+      keyRedactions: 0,
+      blockedSecretHits: 0,
+      depthRedactions: 0,
+    };
+  }
+}

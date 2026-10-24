@@ -13,58 +13,8 @@
  */
 
 import { FragmentStore } from "../data/fragments";
-import { EventStore, Event, EventType } from "../data/event-store";
-
-// ---- 启发式模式 ----
-
-const EVENT_PATTERNS: Record<EventType, RegExp[]> = {
-  fact: [
-    /\bi['']m (?:based in|located in|living in) ([^\.,\n]+)/gi,
-    /\bi['']m a (?:software|full-stack|backend|frontend|data|machine learning|AI)[^\.,\n]*/gi,
-    /\bmy name is ([^\.,\n]+)/gi,
-    /\bI live in ([^\.,\n]+)/gi,
-    /\bI work at ([^\.,\n]+)/gi,
-  ],
-  decision: [
-    /\blet['']s go with ([^\.,\n]+)/i,
-    /\bi['']ve decided (?:to|on) ([^\.,\n]+)/i,
-    /\bwe decided (?:to|on) ([^\.,\n]+)/i,
-    /\bthe decision is ([^\.,\n]+)/i,
-    /\bgoing with ([^\.,\n]+)/i,
-    /\bwe chose ([^\.,\n]+)/i,
-  ],
-  commitment: [
-    /\bby friday ([^\.,\n]+)/i,
-    /\bby monday ([^\.,\n]+)/i,
-    /\bdeadline is ([^\.,\n]+)/i,
-    /\bi will ([^\.,\n]+)/i,
-    /\bi['']ll ([^\.,\n]+)/i,
-    /\bi promise ([^\.,\n]+)/i,
-    /\bI['']m going to ([^\.,\n]+)/i,
-  ],
-  preference: [
-    /\bi prefer ([^\.,\n]+)/i,
-    /\bi like ([^\.,\n]+)/i,
-    /\bi love ([^\.,\n]+)/i,
-    /\bi hate ([^\.,\n]+)/i,
-    /\bmy favorite ([^\.,\n]+)/i,
-    /\bi usually ([^\.,\n]+)/i,
-    /\bI always use ([^\.,\n]+)/i,
-  ],
-  question: [
-    /\bhow do i ([^\?]+)/i,
-    /\bhow can i ([^\?]+)/i,
-    /\bwhat['']s the best ([^\?]+)/i,
-    /\bwhich one ([^\?]+)/i,
-    /\bcan you help me with ([^\?]+)/i,
-  ],
-  foresight: [
-    /\bi think (?:will|probably going to) ([^\.,\n]+)/i,
-    /\bprobably going to ([^\.,\n]+)/i,
-    /\bmight need to ([^\.,\n]+)/i,
-    /\bI['']m planning to ([^\.,\n]+)/i,
-  ],
-};
+import { EventStore, type Event } from "../data/event-store";
+import { EVENT_PATTERNS, type EventType } from "../data/event-patterns";
 
 // ---- 主类 ----
 
@@ -93,7 +43,16 @@ export class EventExtractor {
         let match: RegExpMatchArray | null;
         const regex = new RegExp(pattern.source, pattern.flags);
 
-        while ((match = regex.exec(text)) !== null) {
+        // 加 g 标志确保 lastIndex 正常推进，防止非全局匹配时无限循环
+        const gRegex = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : regex.flags + 'g');
+        let iterations = 0;
+        while ((match = gRegex.exec(text)) !== null) {
+          iterations++;
+          // 防止正则回溯/空匹配导致的无限循环（最多 1000 次）
+          if (iterations > 1000) {
+            console.warn(`[EventExtractor] 正则 ${gRegex.source} 迭代超限，跳过`);
+            break;
+          }
           // 提取完整上下文（前后各 100 字符）
           const startIdx = Math.max(0, match.index! - 100);
           const endIdx = Math.min(text.length, match.index! + match[0].length + 100);

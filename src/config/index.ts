@@ -40,6 +40,7 @@ export interface Config {
     scheduledMode: "on" | "off";
     maxMemoryLines: number;
     scheduledHour: number;
+    ttlDays: number; // 碎片过期天数
   };
   storage: {
     dataDir: string;
@@ -72,7 +73,7 @@ function buildDefaultConfig(): Config {
     embedding: {
       provider: "openai",
       model: "bge-m3-mlx-4bit",
-      baseURL: "http://localhost:8000/v1",
+      baseURL: "http://localhost:28789/v1",
       dimension: 1024
     },
     retrieval: {
@@ -85,7 +86,8 @@ function buildDefaultConfig(): Config {
     dreaming: {
       scheduledMode,
       maxMemoryLines: 200,
-      scheduledHour
+      scheduledHour,
+      ttlDays: 180
     },
     storage: {
       dataDir: DATA_DIR,
@@ -95,8 +97,8 @@ function buildDefaultConfig(): Config {
     },
     llm: {
       provider: "openclaw",
-      model: "minimax/MiniMax-M2.7",
-      baseURL: "http://localhost:18792"
+      model: "agnes-2.0-flash",
+      baseURL: "http://localhost:18789"
     }
   };
 }
@@ -119,10 +121,10 @@ export function loadConfig(): Config {
       try {
         const content = fs.readFileSync(configPath, 'utf-8');
         const userConfig = JSON.parse(content);
-        const merged = deepMerge(baseConfig, userConfig);
+        const merged: any = deepMerge(baseConfig, userConfig);
         console.log(`[Config] 从文件加载配置: ${configPath}`);
         console.log(`[Config] Dreaming 配置: scheduledMode=${merged.dreaming.scheduledMode}, scheduledHour=${merged.dreaming.scheduledHour}`);
-        return merged;
+        return merged as Config;
       } catch (e) {
         console.warn(`[Config] 加载配置文件失败(${configPath}):, ${(e as Error).message}，使用默认配置`);
       }

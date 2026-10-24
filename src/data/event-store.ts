@@ -8,10 +8,7 @@
  */
 
 import type { LanceDBClient } from "./lancedb";
-
-// ---- 类型定义 ----
-
-export type EventType = "fact" | "decision" | "commitment" | "preference" | "question" | "foresight";
+import { EVENT_PATTERNS, type EventType } from "./event-patterns";
 
 export interface Event {
   id: string;
@@ -23,52 +20,6 @@ export interface Event {
   sourceFragmentIds: string[];
   createdAt: number;
 }
-
-// ---- 启发式提取模式 ----
-
-const EVENT_PATTERNS: Record<EventType, RegExp[]> = {
-  fact: [
-    /\bi['']m (?:based in|located in|living in) ([^\.,\n]+)/gi,
-    /\bi['']m a (?:software|full-stack|backend|frontend|data|machine learning|AI)[^\.,\n]*/gi,
-    /\bmy name is ([^\.,\n]+)/gi,
-    /\bI live in ([^\.,\n]+)/gi,
-    /\bI work at ([^\.,\n]+)/gi,
-  ],
-  decision: [
-    /\blet['']s go with ([^\.,\n]+)/i,
-    /\bi['']ve decided (?:to|on) ([^\.,\n]+)/i,
-    /\bwe decided (?:to|on) ([^\.,\n]+)/i,
-    /\bthe decision is ([^\.,\n]+)/i,
-    /\bgoing with ([^\.,\n]+)/i,
-  ],
-  commitment: [
-    /\bby friday ([^\.,\n]+)/i,
-    /\bby monday ([^\.,\n]+)/i,
-    /\bdeadline is ([^\.,\n]+)/i,
-    /\bi will ([^\.,\n]+)/i,
-    /\bi['']ll ([^\.,\n]+)/i,
-    /\bi promise ([^\.,\n]+)/i,
-  ],
-  preference: [
-    /\bi prefer ([^\.,\n]+)/i,
-    /\bi like ([^\.,\n]+)/i,
-    /\bi love ([^\.,\n]+)/i,
-    /\bi hate ([^\.,\n]+)/i,
-    /\bmy favorite ([^\.,\n]+)/i,
-    /\bi usually ([^\.,\n]+)/i,
-  ],
-  question: [
-    /\bhow do i ([^\?]+)/i,
-    /\bhow can i ([^\?]+)/i,
-    /\bwhat['']s the best ([^\?]+)/i,
-    /\bwhich one ([^\?]+)/i,
-  ],
-  foresight: [
-    /\bi think (?:will|probably going to) ([^\.,\n]+)/i,
-    /\bprobably going to ([^\.,\n]+)/i,
-    /\bmight need to ([^\.,\n]+)/i,
-  ],
-};
 
 // ---- 主类 ----
 
@@ -115,6 +66,15 @@ export class EventStore {
       const table = await conn.createTable("events", arrowTable);
       await table.delete("id = '00000000-0000-0000-0000-000000000000'");
       console.log("[EventStore] Created events table");
+
+      // 创建 FTS 全文搜索索引
+      try {
+        const { Index } = await import("@lancedb/lancedb");
+        await table.createIndex("content", { config: Index.fts({}) });
+        console.log("[EventStore] FTS index created on events.content");
+      } catch (e) {
+        console.warn(`[EventStore] FTS index creation skipped: ${(e as Error).message}`);
+      }
     }
   }
 
@@ -185,6 +145,13 @@ export class EventStore {
    */
   async search(query: string, limit: number = 20): Promise<Event[]> {
     const table = await this.db.openTable("events");
+    // 优先使用 FTS 搜索，降级到 LIKE
+    try {
+      const results = await (table as any).search(query, 'fts', ['content']).limit(limit).toArray();
+      if (results.length > 0) return results.map((r: any) => this._parseEvent(r));
+    } catch {
+      // FTS 不可用，降级到 LIKE
+    }
     const results = await table.query()
       .where(`content LIKE '%${query.replace(/'/g, "''")}%'`)
       .limit(limit)

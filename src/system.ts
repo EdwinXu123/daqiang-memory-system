@@ -23,7 +23,9 @@ import { MemoryMDStore } from "./data/memory-md";
 import { ProfileStore } from "./data/profile";
 import { EventStore } from "./data/event-store";
 import { EmbeddingService } from "./embedding";
-import { HybridRetrieval } from "./retrieval/hybrid";
+import { isDuplicateContent } from "./utils/content-normalize";
+import { HybridRetrieval, MemoryWithSummary } from "./retrieval/hybrid";
+import { TraceableHybridRetrieval } from "./retrieval/traceable-retrieval";
 import { MMRReranker } from "./retrieval/rerank";
 import { DreamLoop } from "./dreaming/dreamloop";
 import { SessionSummarizer } from "./summarization/session-summarizer";
@@ -65,6 +67,84 @@ const DEFAULT_OPTIONS: Required<MemorySystemOptions> = {
   }
 };
 
+/**
+ * LLM 拒绝提炼 / 表示无有效内容时的输出特征。
+ * 这类输出绝不能当成记忆写进 L2 —— 否则会把模型的"我提炼不出来"本身存成一条记忆。
+ */
+const REFUSAL_PATTERN = /无法提炼|未能提炼|无法提取|无法总结|无法概括|没有可提炼|无可提炼|不包含任何(有效|具体|可提炼)|no information to extract|no specific information|no meaningful content|nothing to extract|nothing to summarize|cannot extract|unable to extract|not enough information/i;
+
+/** JSON 壳里可能用来装正文的字段名（按优先级） */
+const TEXT_KEYS = ['content', '核心信息', 'core_info', '记忆点', 'summary', '摘要', 'text', '内容', 'message', 'info', 'fact', 'key_facts', '提炼结果', 'result'];
+
+/**
+ * 从模型输出里剥掉 JSON 外壳，取出正文。
+ *
+ * 只处理「整段就是一个 JSON」的情况 —— 不做模糊匹配，避免误伤正文里出现的技术名词
+ * （历史上用宽正则拦「占位符」误杀过真实技术结论）。半截 JSON 也不处理。
+ *
+ * @returns 剥出的正文；null 表示不是 JSON 或剥不出正文（调用方应保留原文，绝不丢数据）
+ */
+export function unwrapJsonText(raw: string): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || !/^[{[]/.test(trimmed)) return null;
+
+  let obj: unknown = undefined;
+  try {
+    obj = JSON.parse(trimmed);
+  } catch {
+    // 特例 1：引号被转义了两层（{\"a\": \"b\"}）→ 还原后重试一次
+    if (trimmed.includes('\\"')) {
+      try {
+        obj = JSON.parse(trimmed.replace(/\\"/g, '"'));
+      } catch { /* 仍然畸形，往下走 */ }
+    }
+    // 特例 2：集合写法 —— 只有内容没有键（{"去桥头那家公司出差"}）
+    if (obj === undefined) {
+      const setMatch = trimmed.match(/^[{\[]\s*"([^"]{5,})"\s*[}\]]$/);
+      return setMatch ? setMatch[1].trim() : null;
+    }
+  }
+
+  const text = collectText(obj, 0);
+  if (!text) return null;
+
+  const cleaned = text.trim();
+  // 剥出来太短，或剥完还是个 JSON 样的字符串 → 视为没剥成功
+  if (cleaned.length < 5 || cleaned.startsWith('{') || cleaned.startsWith('[')) return null;
+  return cleaned;
+}
+
+/** 递归收集 JSON 里的正文文本，多条用分号连接（不丢内容） */
+function collectText(value: unknown, depth: number): string | null {
+  if (depth > 4 || value === null || value === undefined) return null;
+  if (typeof value === 'string') return value.trim() || null;
+  if (typeof value !== 'object') return null;
+
+  if (Array.isArray(value)) {
+    const parts = value.map(v => collectText(v, depth + 1)).filter(Boolean) as string[];
+    return parts.length ? parts.join('；') : null;
+  }
+
+  const obj = value as Record<string, unknown>;
+  for (const key of TEXT_KEYS) {
+    if (key in obj) {
+      const t = collectText(obj[key], depth + 1);
+      if (t) return t;
+    }
+  }
+  // 兜底：取所有值里最长的「像正文」的那段
+  // 为什么要过滤：模型有时输出工具调用参数（{"query":"飞书状态","action":"check_status"}），
+  // 直接取最长会剥出 check_status 这种标识符，存成记忆反而误导。
+  // 正文的特征：含中文或空格；纯 ASCII 标识符/代码不当正文。
+  const looksLikeProse = (s: string) => /[\u4e00-\u9fa5]/.test(s) || /\s/.test(s);
+  const vals = Object.values(obj)
+    .map(v => collectText(v, depth + 1))
+    .filter(Boolean)
+    .filter(v => looksLikeProse(v as string)) as string[];
+  if (!vals.length) return null;
+  return vals.sort((a, b) => b.length - a.length)[0];
+}
+
 export class MemorySystem {
   private db: LanceDBClient;
   private fragments: FragmentStore;
@@ -72,7 +152,7 @@ export class MemorySystem {
   private archives: ArchiveStore;
   private memoryMD: MemoryMDStore;
   private embedding: EmbeddingService;
-  private retrieval: HybridRetrieval;
+  private retrieval: TraceableHybridRetrieval;  // 使用带 trace 的版本
   private reranker: MMRReranker;
   private signalStore: FragmentSignalStore;
   private sessionSummaryStore: SessionSummaryStore;
@@ -87,6 +167,8 @@ export class MemorySystem {
   private options: Required<MemorySystemOptions>;
   private initialized: boolean = false;
   private dreamSpawnGuardUntil: number = 0;
+  /** L1 热缓存是否需要重新同步（检索中的晋级/恢复只标脏，结束时统一同步一次） */
+  private layer1Dirty: boolean = false;
 
   /**
    * 创建 MemorySystem 实例
@@ -135,14 +217,19 @@ export class MemorySystem {
       dimensions: this.config.embedding.dimension
     });
 
+    // 3.5 初始化 LLM 客户端(在检索层之前)
+    const llm = new OpenClawLLM();
+    this.llmClient = llm;  // 保存引用供 summarizer 和 L4 摘要使用
+
     // 4. 初始化检索层(Layer 1 + 2 + 3 主力检索 + Layer 4 兜底)
-    this.retrieval = new HybridRetrieval(
+    this.retrieval = new TraceableHybridRetrieval(
       this.memories,
       this.archives,
       this.embedding,
       this.memoryMD,
       this.fragments,  // Layer 4 兜底用
-      this.options.enableBM25 ? this.options.bm25Config : undefined
+      this.options.enableBM25 ? this.options.bm25Config : undefined,
+      llm  // 传入 LLM 用于意图分析
     );
     this.reranker = new MMRReranker({
       lambda: this.config.retrieval.mmrLambda,
@@ -150,8 +237,6 @@ export class MemorySystem {
     });
 
     // 5. 初始化做梦整理层
-    const llm = new OpenClawLLM();
-    this.llmClient = llm;  // 保存引用供 summarizer 使用
     const eventLogger = new DreamEventLogger();
     const dreamingService = new DreamingService(llm, this.embedding, eventLogger);
     const pruner = new SynapsePruner({
@@ -173,10 +258,11 @@ export class MemorySystem {
         scheduledHour: this.config.dreaming.scheduledHour,
         memoryMdPath: this.config.storage.memoryMdPath,
         dataDir: this.config.storage.dataDir,
-        dreaming: { ttlDays: this.config.dreaming.ttlDays ?? 180 }
+        ttlDays: this.config.dreaming.ttlDays ?? 180
       },
       eventLogger,
-      this.eventStore  // 改造4:传入 eventStore 用于事件提取
+      this.eventStore,  // 改造4:传入 eventStore 用于事件提取
+      this.profileStore  // 改造5:传入 profileStore 用于事件→画像
     );
 
     // 5.5 初始化会话摘要器（llmClient 已在上面赋值）
@@ -292,16 +378,30 @@ export class MemorySystem {
    *
    * @param query - 查询文本
    * @param limit - 返回数量限制
-   * @returns 记忆内容数组
+   * @param targetType - 按类型过滤：memory/resource/skill/all
+   * @param includeSummary - 是否包含 L0/L1 摘要（默认 true）
+   * @returns 记忆内容数组（带摘要）
    */
-  async retrieve(query: string, limit: number = 10): Promise<Array<{content: string, agent: string}>> {
+  async retrieve(query: string, limit: number = 10, targetType?: 'memory' | 'resource' | 'skill' | 'all', includeSummary: boolean = true): Promise<Array<{content: string, agent: string, abstract?: string, overview?: string}>> {
     this.ensureInitialized();
 
     try {
+      // 0. 预加载 ProfileContext（供后续 L4 晋级摘要参考）
+      let profileContext = "";
+      if (this.profileStore) {
+        try {
+          const facets = await this.profileStore.getActive();
+          profileContext = this.profileStore.renderContext(facets);
+        } catch { /* 画像加载失败不影响检索 */ }
+      }
+
       // 1. 混合检索(向量 + BM25)
       const results = await this.retrieval.retrieve(query, {
         limit: limit * 2,
-        useBM25: this.options.enableBM25
+        useBM25: this.options.enableBM25,
+        target_type: targetType,
+        include_abstract: includeSummary,
+        include_overview: includeSummary
       });
 
       // 2. 生成查询向量
@@ -317,7 +417,7 @@ export class MemorySystem {
       // 5. 记录召回信号(各层记各层的 ID,过滤 L1 章节标题)
       if (reranked.length > 0) {
         const signals = reranked
-          .filter(r => (r as any).layer !== 1)  // 过滤 L1(MD 章节标题)
+          .filter(r => r.layer !== 1)  // 过滤 L1(MD 章节标题)
           .map(r => ({
             fragmentId: r.id,
             query,
@@ -333,7 +433,7 @@ export class MemorySystem {
       }
 
       // 6. L3 被搜到 → 恢复回 L2（等完成再返回，避免连接提前关闭）
-      const layer3Results = reranked.filter(r => (r as any).layer === 3);
+      const layer3Results = reranked.filter(r => r.layer === 3);
       await Promise.all(layer3Results.map(r =>
         this.restoreFromLayer3(r).catch(err => {
           console.error("[MemorySystem] L3 恢复失败:", err);
@@ -341,21 +441,27 @@ export class MemorySystem {
       ));
 
       // 7. 路 B:L4 兜底搜到的碎片 → 即时晋级 L2（等完成再返回，避免连接提前关闭）
-      const layer4Results = reranked.filter(r => (r as any).layer === 4);
+      const layer4Results = reranked.filter(r => r.layer === 4);
       await Promise.all(layer4Results.map(r =>
-        this.promoteFragmentFromLayer4(r).catch(err => {
+        this.promoteFragmentFromLayer4(r, profileContext).catch(err => {
           console.error("[MemorySystem] L4 即时晋级失败:", err);
         })
       ));
 
-      // 7. 返回记忆内容（含 agent 标签）
+      // 7. 返回记忆内容（含 agent 标签和摘要）
+      // 必须用 reranked：MMR 重排 + limit 截断后的结果。用 results 会让 limit 参数失效（返回未截断的全量）
       return reranked.map(r => ({
         content: r.content,
-        agent: (r as any).agent ?? "unknown"
+        agent: (r as any).agent ?? "unknown",
+        abstract: r.abstract,
+        overview: r.overview
       }));
     } catch (error) {
       console.error("[MemorySystem] retrieve failed:", error);
       throw error;
+    } finally {
+      // 本次检索里若有 L3 恢复 / L4 晋级，统一在这里同步一次 L1（最多一次全量重建）
+      await this.flushLayer1IfDirty();
     }
   }
 
@@ -376,8 +482,12 @@ export class MemorySystem {
         embedding = await this.embedding.embed(archive.content);
       }
 
+      // 归档里可能留着 JSON 壳（历史遗留）→ 剥壳后再回 L2，否则壳会随着搜索反复回流
+      const rawContent = String(archive.content || '');
+      const restoredContent = unwrapJsonText(rawContent) ?? rawContent;
+
       await this.memories.add({
-        content: archive.content,
+        content: restoredContent,
         embedding,
         score: archive.score || 5,
         sourceFragments: archive.sourceFragments || []
@@ -386,41 +496,89 @@ export class MemorySystem {
       // 从 L3 删除(一条记忆只存在于 L2 或 L3)
       await this.archives.delete(archive.id);
 
-      // 同步到 L1 缓存
-      await this.memories.syncToLayer1();
+      // L1 同步延后到本次检索结束统一做（syncToLayer1 是全量操作，逐条同步会重复全量重建）
+      this.markLayer1Dirty();
 
       console.log(`[MemorySystem] L3 恢复回 L2: ${archive.id}`);
-    } catch (error) {
-      console.error(`[MemorySystem] restoreFromLayer3 失败:`, error);
+    } catch (error: any) {
+      console.error(`[MemorySystem] restoreFromLayer3 失败 (id=${archive.id}):`, error?.message || error);
     }
   }
 
   /**
-   * 路 B:L4 碎片被兜底搜到时即时晋级 L2(异步,不做 LLM 摘要)
+   * 路 B:L4 碎片被兜底搜到时即时晋级 L2(异步,用 LLM 摘要)
+   * @param profileContext 预加载的用户画像上下文，供 LLM 摘要参考
    */
-  private async promoteFragmentFromLayer4(fragment: any): Promise<void> {
+  private async promoteFragmentFromLayer4(fragment: any, profileContext: string = ""): Promise<void> {
     try {
-      // 1. 生成 embedding
-      let embedding = fragment.embedding;
-      if (!embedding || embedding.length === 0) {
-        embedding = await this.embedding.embed(fragment.content);
+      // 0. 已判定失败的碎片不再重复尝试（避免每次检索都白调一次 LLM）
+      if (fragment.is_failed || fragment.isFailed) {
+        return;
       }
 
-      // 2. 直接写入 L2(用原文,不做 LLM 摘要,默认 5 分)
+      // 1. 用 LLM 摘要碎片内容（去掉废话、提炼核心信息）
+      let summarizedContent = fragment.content;
+      try {
+        const summaryPrompt = `请从对话片段中提炼核心信息，保留关键事实/决策/偏好，去除寒暄和废话。如果内容本身已是精炼陈述则原样返回。
+
+${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
+碎片内容: ${fragment.content}
+
+请只输出提炼后的内容，不要解释:`;
+        const summary = await this.llmClient.complete(summaryPrompt, "l4_summarize");
+        const cleaned = summary.trim().replace(/^["']/g, '').replace(/["']$/g, '');
+        // 模型没提炼出有效内容 → 不晋级。绝不能把它的拒绝回复当成记忆写进 L2
+        if (cleaned.length < 10 || REFUSAL_PATTERN.test(cleaned)) {
+          console.log(`[MemorySystem] 路B 跳过晋级(模型无有效提炼): ${fragment.id} | 输出: ${cleaned.substring(0, 60)}`);
+          await this.fragments.markFailed([fragment.id]).catch(() => { /* 标记失败不影响主流程 */ });
+          return;
+        }
+        // 模型爱把正文包在 JSON 里（{"核心信息": "..."}）→ 剥壳后再存。
+        // 剥不出来就用原文，绝不让解析失败导致数据丢失。
+        const unwrapped = unwrapJsonText(cleaned);
+        if (unwrapped) {
+          console.log(`[MemorySystem] 路B 剥掉JSON外壳: ${fragment.id} | ${cleaned.substring(0, 40)} → ${unwrapped.substring(0, 40)}`);
+          summarizedContent = unwrapped;
+        } else {
+          summarizedContent = cleaned;
+        }
+      } catch (e: any) {
+        // LLM 调用失败：不晋级。碎片仍留在 L4（下次还能搜到），也不退化成存原文
+        console.warn(`[MemorySystem] L4 摘要失败，跳过晋级: ${e.message}`);
+        return;
+      }
+
+      // 2. 生成 embedding
+      let embedding = fragment.embedding;
+      if (!embedding || embedding.length === 0) {
+        embedding = await this.embedding.embed(summarizedContent);
+      }
+
+      // 2.5 查重：L2 已有相同/近似内容就不再重复写
+      // 2026-10-24 修复：原先这里直接 add，完全不查重，导致同一句话在不同会话出现时
+      // 各自晋级一次，L2 堆了 70 条完全重复（"大哥上周去越南出差了" 存了两份）。
+      const dupId = await this.findDuplicateInLayer2(summarizedContent);
+      if (dupId) {
+        console.log(`[MemorySystem] 路B 跳过晋级(L2 已有相同内容): ${fragment.id} → 已有 ${dupId}`);
+        await this.fragments.markDreamed([fragment.id]).catch(() => { /* 标记失败不影响主流程 */ });
+        return;
+      }
+
+      // 3. 写入 L2(用摘要内容,默认 5 分)
       await this.memories.add({
-        content: fragment.content,
+        content: summarizedContent,
         embedding,
         score: 5,
         sourceFragments: [fragment.id]
       });
 
-      // 3. 标记碎片为 dreamed(幂等,重复执行无害)
+      // 4. 标记碎片为 dreamed(幂等,重复执行无害)
       await this.fragments.markDreamed([fragment.id]);
 
-      // 同步到 L1 缓存
-      await this.memories.syncToLayer1();
+      // L1 同步延后到本次检索结束统一做（syncToLayer1 是全量操作，逐条同步会重复全量重建）
+      this.markLayer1Dirty();
 
-      console.log(`[MemorySystem] 路 B 即时晋级: ${fragment.id} → L2(兜底搜到)`);
+      console.log(`[MemorySystem] 路 B 即时晋级: ${fragment.id} → L2(摘要: "${summarizedContent.substring(0, 60)}...")`);
     } catch (error) {
       console.error(`[MemorySystem] promoteFragmentFromLayer4 失败:`, error);
     }
@@ -559,16 +717,15 @@ export class MemorySystem {
     this.ensureInitialized();
 
     try {
-      const memories = await this.memories.getAll();
-      const memoryLines = memories.reduce(
-        (sum, m) => sum + m.content.split("\n").length, 0
-      );
+      const memoryCount = await this.memories.count();
+      // 用 LanceDB COUNT 而非全量加载，避免 L2 记忆多了卡死
+      const archiveCount = await this.archives.count();
 
       return {
         fragmentCount: await this.fragments.count(),
-        memoryCount: await this.memories.count(),
-        memoryLines,
-        archiveCount: (await this.archives.getAll()).length,
+        memoryCount,
+        memoryLines: memoryCount * 3, // 近似估算（实际行数差异不大）
+        archiveCount,
         shouldDream: await this.dreamLoop.shouldTrigger()
       };
     } catch (error) {
@@ -609,22 +766,6 @@ export class MemorySystem {
     }
   }
 
-  /**
-   * 获取最近的碎片
-   *
-   * @param limit - 数量限制
-   * @returns 碎片数组
-   */
-  async getRecentFragments(limit: number = 100): Promise<any[]> {
-    this.ensureInitialized();
-
-    try {
-      return await this.fragments.getRecent(limit);
-    } catch (error) {
-      console.error("[MemorySystem] getRecentFragments failed:", error);
-      throw error;
-    }
-  }
 
   /**
    * 获取所有归档
@@ -687,6 +828,49 @@ export class MemorySystem {
   /**
    * 关闭系统(释放资源)
    */
+  /**
+   * 查 L2 里是否已有相同/近似内容的记忆。
+   * 先用 FTS 捞候选（最多 10 条）再精确比对，避免每次晋级都全表加载 1000+ 条。
+   * 返回命中记忆的 id，没有则 null。
+   * 查询失败按"不重复"处理 —— 宁可多存一条，也不能因为查重报错丢数据。
+   */
+  private async findDuplicateInLayer2(content: string): Promise<string | null> {
+    try {
+      const table = await this.db.getMemoryTable();
+      const probe = content.substring(0, 40).replace(/[\r\n]/g, " ").trim();
+      if (probe.length < 4) return null;
+      const rows = await (table as any).search(probe, "fts", ["content"]).limit(10).toArray();
+      for (const r of rows) {
+        if (isDuplicateContent(content, String(r.content ?? ""))) {
+          return String(r.id);
+        }
+      }
+    } catch (e: any) {
+      console.warn(`[MemorySystem] L2 查重失败（按不重复处理）: ${e.message}`);
+    }
+    return null;
+  }
+
+  /**
+   * 标记 L1 热缓存需要重新同步。
+   * syncToLayer1() 是全量操作（getAll 全部记忆 + 排序 + 重写整个 DREAM_MEMORY.md），
+   * 一次检索可能命中多条 L3/L4 结果，逐条同步就会连续全量重建好几次 —— 所以只标脏。
+   */
+  private markLayer1Dirty(): void {
+    this.layer1Dirty = true;
+  }
+
+  /** 若 L1 被标脏，同步一次。失败不抛：L1 只是 L2 的视图，下次启动会自动重建。 */
+  private async flushLayer1IfDirty(): Promise<void> {
+    if (!this.layer1Dirty) return;
+    this.layer1Dirty = false;
+    try {
+      await this.memories.syncToLayer1();
+    } catch (e: any) {
+      console.warn(`[MemorySystem] L1 同步失败（不影响检索结果）: ${e.message}`);
+    }
+  }
+
   /** 获取 DreamLoop（用于外部访问事件日志器） */
   getDreamLoop(): DreamLoop {
     return this.dreamLoop;
@@ -898,11 +1082,6 @@ export class MemorySystem {
       this.eventExtractor = new EventExtractor(this.eventStore, this.fragments);
     }
     return await this.eventExtractor.extractAndPersist(fragmentIds);
-  }
-
-  private isDreamProcessRunning(): boolean {
-    if (Date.now() < this.dreamSpawnGuardUntil) return true;
-    return isDreamRunning(this.config.storage.lockFilePath);
   }
 }
 

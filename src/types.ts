@@ -16,7 +16,7 @@ export interface HookContext {
   timestamp: number;
   
   /** 原始事件数据 */
-  raw?: any;
+  raw?: unknown;
 }
 
 export interface HookMessage {
@@ -42,7 +42,7 @@ export interface HookMessage {
   timestamp?: number;
   
   /** 附件 */
-  attachments?: any[];
+  attachments?: unknown[];
 }
 
 export interface HookResult {
@@ -59,12 +59,12 @@ export interface HookResult {
   error?: string;
   
   /** 附加数据 */
-  data?: any;
+  data?: unknown;
 }
 
 export interface HookHandler {
   /** 处理事件 */
-  handle(context: HookContext, config?: any): Promise<HookResult>;
+  handle(context: HookContext, config?: unknown): Promise<HookResult>;
   
   /** 获取配置 schema */
   getConfigSchema?(): object;

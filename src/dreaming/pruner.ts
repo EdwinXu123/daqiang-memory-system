@@ -14,15 +14,34 @@ export interface PruneResult {
   toKeep: Memory[];      // 保留在 Layer 2
 }
 
+export interface SignalBoostConfig {
+  /** recallCount 达到此值时加分，上限 maxBonus */
+  recallCountThreshold: number;
+  /** uniqueQueryCount 达到此值时加分 */
+  uniqueQueryThreshold: number;
+  /** 最大加分值（封顶） */
+  maxBonus: number;
+  /** 零召回的未 dreamed 碎片是否降分 */
+  penalizeNoRecall: boolean;
+}
+
 export interface PruneOptions {
   maxMemoryLines: number;     // MEMORY.md 最大行数
   // 冷启动参数
   coldStartMinScore: number;   // 冷启动晋升门槛（LLM 评分 ≥ 此值即可晋升，满分10）
+  // 信号权重配置
+  signalBoost?: SignalBoostConfig;
 }
 
 const DEFAULT_OPTIONS: PruneOptions = {
   maxMemoryLines: 200,
   coldStartMinScore: 5,
+  signalBoost: {
+    recallCountThreshold: 3,
+    uniqueQueryThreshold: 3,
+    maxBonus: 2,
+    penalizeNoRecall: true,
+  },
 };
 
 export class SynapsePruner {
@@ -37,6 +56,32 @@ export class SynapsePruner {
    * - dreamloop 统一标记碎片 dreamed，下次不处理
    * - 旧 L2 记忆不做任何修剪
    */
+  /**
+   * 根据信号统计计算分数奖励（-1 到 +2）
+   * 高频召回 → 加分，零召回未 dreamed → 降分
+   */
+  private signalBoost(memId: string, stats: { recallCount: number; uniqueQueries: number }, cfg: SignalBoostConfig): number {
+    let bonus = 0;
+
+    // 高频召回 → 加分
+    if (stats.recallCount >= cfg.recallCountThreshold) {
+      bonus += Math.min(cfg.maxBonus, Math.floor(stats.recallCount / cfg.recallCountThreshold));
+    }
+
+    // 多角度搜索 → 加分
+    if (stats.uniqueQueries >= cfg.uniqueQueryThreshold) {
+      bonus += Math.min(cfg.maxBonus, Math.floor(stats.uniqueQueries / cfg.uniqueQueryThreshold));
+    }
+
+    // 零召回但未 dreams → 降分（可能是 bad embedding 或不重要）
+    if (cfg.penalizeNoRecall && stats.recallCount === 0) {
+      bonus -= 1;
+    }
+
+    // bonus 范围：[-1, +2]，与函数注释一致
+    return Math.max(-1, Math.min(2, bonus));
+  }
+
   pruneWithSignals(
     consolidated: Memory[],
     existingMemories: Memory[],
@@ -46,6 +91,7 @@ export class SynapsePruner {
   ): PruneResult {
     const maxMemoryLines = maxLines ?? this.options.maxMemoryLines ?? 200;
     const newMemoryIdSet = newMemoryIds ?? new Set<string>();
+    const signalCfg = this.options.signalBoost;
 
     const toKeep: Memory[] = [];
 
@@ -53,7 +99,14 @@ export class SynapsePruner {
       // 只处理新碎片产生的记忆，旧 L2 记忆跳过
       if (!newMemoryIdSet.has(mem.id)) continue;
 
-      if (mem.score >= (this.options.coldStartMinScore ?? 5)) {
+      // 信号权重调整
+      let adjustedScore = mem.score;
+      if (signalCfg) {
+        const stats = signalStats.get(mem.id) ?? { recallCount: 0, uniqueQueries: 0 };
+        adjustedScore = mem.score + this.signalBoost(mem.id, stats, signalCfg);
+      }
+
+      if (adjustedScore >= (this.options.coldStartMinScore ?? 5)) {
         toKeep.push(mem);
       }
       // 评分不够 → 直接跳过，不进 L2
@@ -84,5 +137,49 @@ export class SynapsePruner {
     }
 
     return result;
+  }
+
+  /**
+   * 选出应该从 L2 降级到 L3 的老记忆（容量治理）
+   *
+   * 背景：2026-10-24 修复。原先 pruner 只筛"新记忆要不要进 L2"，对 L2 存量只增不减，
+   * 一天涨 90 条 → 一年三万多条，检索和 L1 重建都会越来越慢。
+   *
+   * 只挑「安全降级」的：低分 + 足够老 + 近期没被搜到过。
+   * 降级到 L3 不等于删除 —— L3 仍在检索范围内，被搜到会自动恢复回 L2。
+   *
+   * @param existing      当前 L2 全量记忆
+   * @param signalStats   召回统计（key = memory id）
+   * @param opts          maxCount 容量上限 / batchLimit 单次最多降多少 / minAgeDays 最小年龄 / maxScore 最高可降分数
+   */
+  selectDemotions(
+    existing: Memory[],
+    signalStats: Map<string, { recallCount: number; lastRecalledAt: number | null }>,
+    opts: { maxCount: number; batchLimit: number; minAgeDays: number; maxScore: number }
+  ): Memory[] {
+    const overflow = existing.length - opts.maxCount;
+    if (overflow <= 0) return [];
+
+    const now = Date.now();
+    const minAgeMs = opts.minAgeDays * 24 * 60 * 60 * 1000;
+    const recentRecallWindowMs = 90 * 24 * 60 * 60 * 1000; // 90 天内被搜到过的保留
+
+    const candidates = existing.filter(m => {
+      if ((m.score ?? 0) > opts.maxScore) return false;              // 分数还行的不动
+      const created = m.createdAt || m.updatedAt || 0;
+      if (now - created < minAgeMs) return false;                    // 新记忆不动
+      const st = signalStats.get(m.id);
+      const recalls = st?.recallCount ?? 0;
+      if (recalls > 0) {
+        const last = st?.lastRecalledAt ?? 0;
+        if (now - last < recentRecallWindowMs) return false;         // 近期被搜到过 → 保留
+      }
+      return true;
+    });
+
+    // 最该走的排前面：分数低的先走 → 同分里最老的先走
+    candidates.sort((a, b) => ((a.score ?? 0) - (b.score ?? 0)) || ((a.createdAt ?? 0) - (b.createdAt ?? 0)));
+
+    return candidates.slice(0, Math.min(overflow, opts.batchLimit));
   }
 }

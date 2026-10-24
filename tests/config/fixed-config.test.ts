@@ -1,10 +1,10 @@
 import type { Config } from "../../src/config";
 
 const mockedConfig: Config = {
-  embedding: { provider: "ollama", model: "m", baseURL: "u", dimension: 768 },
+  embedding: { provider: "openai", model: "m", baseURL: "u", dimension: 768 },
   retrieval: { topK: 10, vectorWeight: 0.7, keywordWeight: 0.3, mmrLambda: 0.5, useBM25: true },
-  dreaming: { mode: "on", fragmentThreshold: 500, maxMemoryLines: 200, scheduledHour: 3, scheduledEnabled: true },
-  storage: { dataDir: "x", archiveDir: "y", memoryMdPath: "z" },
+  dreaming: { scheduledMode: "on", maxMemoryLines: 200, scheduledHour: 3, ttlDays: 30 },
+  storage: { dataDir: "x", archiveDir: "y", memoryMdPath: "z", lockFilePath: "w" },
   llm: { provider: "openclaw", model: "m", baseURL: "u" }
 };
 
@@ -21,6 +21,6 @@ describe("fixed-config", () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { loadFixedConfig } = require("../../src/config/fixed-config");
     const result = loadFixedConfig();
-    expect(result.dreaming.fragmentThreshold).toBe(500);
+    expect(result.dreaming.maxMemoryLines).toBe(200);
   });
 });

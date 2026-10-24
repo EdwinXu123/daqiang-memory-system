@@ -242,7 +242,7 @@ export class OpenClawLLM implements LLMClient {
    * 实际执行 HTTP 请求
    */
   private async doRequest(model: string, baseURL: string, apiKey: string, apiType: string, prompt: string, operation = "unknown"): Promise<string> {
-    let body: any;
+    let body: Record<string, any>;
     let headers: Record<string, string> = { "Content-Type": "application/json" };
 
     if (apiType === "anthropic-messages") {

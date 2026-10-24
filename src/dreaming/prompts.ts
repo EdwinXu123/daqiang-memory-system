@@ -18,6 +18,19 @@ const MEMORY_JSON_SCHEMA = `请只返回 JSON 格式，不要包含其他文字�
 }`;
 
 /**
+ * JSON Schema for L0/L1 summary generation
+ */
+const SUMMARY_JSON_SCHEMA = `请为每条记忆生成摘要，格式如下：
+{
+  "summaries": [
+    {
+      "abstract": "一句话摘要（30字以内）",
+      "overview": "核心信息概览（100字以内，保留关键细节）"
+    }
+  ]
+}`;
+
+/**
  * JSON Schema for contradiction resolution
  * 用 index 替代文本匹配，避免 findMemoryIndex 的字符级匹配失败
  */
@@ -148,5 +161,24 @@ JSON:`,
 记忆条目:
 {memories}
 
-JSON:`
+JSON:`,
+
+  /**
+   * L0/L1 摘要生成 - 为记忆生成一句话摘要和核心信息概览
+   */
+  summarizeAbstract: `你是大哥（技术创业者）的记忆摘要助手。请为以下每条记忆生成：
+1. abstract: 一句话摘要（30字以内，让人一眼知道这条记忆讲什么）
+2. overview: 核心信息概览（100字以内，保留关键细节如时间、人名、技术术语）
+
+要求:
+- abstract 要简洁有力，包含核心关键词
+- overview 要完整准确，不丢失关键信息
+- 不要添加原始内容中没有的信息
+
+${SUMMARY_JSON_SCHEMA}
+
+记忆条目:
+{memories}
+
+JSON:`,
 };

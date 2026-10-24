@@ -13,13 +13,15 @@ export interface EmbeddingOptions {
 
 const DEFAULT_OPTIONS: Required<EmbeddingOptions> = {
   model: "bge-m3-mlx-4bit",
-  baseURL: "http://localhost:8000/v1",
+  baseURL: "http://localhost:28789/v1",
   dimensions: 1024  // bge-m3-mlx-4bit 输出 1024 维
 };
 
 export class EmbeddingService {
   private options: Required<EmbeddingOptions>;
   private cache: Map<string, number[]> = new Map();
+  private readonly CACHE_MAX_SIZE = 10000;
+  private readonly CACHE_EVICTION_RATIO = 0.5;
 
   constructor(options: EmbeddingOptions = {}) {
     this.options = { ...DEFAULT_OPTIONS, ...options };
@@ -29,10 +31,14 @@ export class EmbeddingService {
    * 生成单条文本的 embedding
    */
   async embed(text: string): Promise<number[]> {
-    // 修复：用原文直接做缓存key + NFC正规化防Unicode坑
     const cacheKey = this.normalizeText(text);
+
+    // 命中缓存 → 移到末尾（MRU），实现真正的 LRU 淘汰
     if (this.cache.has(cacheKey)) {
-      return this.cache.get(cacheKey)!;
+      const val = this.cache.get(cacheKey)!;
+      this.cache.delete(cacheKey);
+      this.cache.set(cacheKey, val);
+      return val;
     }
 
     const response = await fetch(`${this.options.baseURL}/embeddings`, {
@@ -50,11 +56,12 @@ export class EmbeddingService {
     if (!embedding || !Array.isArray(embedding)) {
       throw new Error(`Embedding API error: unexpected response format`);
     }
-    
-    // 缓存超过10000条时清空一半（LRU-like策略）
-    if (this.cache.size > 10000) {
-      const keys = Array.from(this.cache.keys()).slice(0, 5000);
-      keys.forEach(k => this.cache.delete(k));
+
+    // 真正的 LRU 淘汰：Map 按插入顺序排列，删除最旧的（头部）
+    while (this.cache.size >= this.CACHE_MAX_SIZE) {
+      const firstKey = this.cache.keys().next().value;
+      if (firstKey !== undefined) this.cache.delete(firstKey);
+      else break;
     }
     this.cache.set(cacheKey, embedding);
 
@@ -66,6 +73,7 @@ export class EmbeddingService {
    */
   async embedBatch(texts: string[], batchSize: number = 10, delayMs: number = 500): Promise<number[][]> {
     const results: number[][] = [];
+    let failedCount = 0;
 
     for (let i = 0; i < texts.length; i += batchSize) {
       const batch = texts.slice(i, i + batchSize);
@@ -74,13 +82,19 @@ export class EmbeddingService {
         try {
           const embedding = await this.embed(text);
           results.push(embedding);
-        } catch {
+        } catch (e: any) {
+          console.warn(`[EmbeddingService] embedBatch 失败: ${e.message}`);
+          failedCount++;
           results.push(new Array(this.options.dimensions).fill(0));
         }
         if (batch.indexOf(text) < batch.length - 1) {
           await this.delay(delayMs);
         }
       }
+    }
+
+    if (failedCount > 0) {
+      console.warn(`[EmbeddingService] embedBatch 完成: ${texts.length} 条中 ${failedCount} 条失败`);
     }
 
     return results;

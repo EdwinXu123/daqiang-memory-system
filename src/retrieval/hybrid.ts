@@ -10,6 +10,7 @@ import { ArchiveStore } from "../data/archive";
 import { MemoryMDStore } from "../data/memory-md";
 import { BM25Retriever } from "./bm25";
 import { Memory } from "../data/memory";
+import { QueryRewriter } from "./query-rewriter";
 
 export interface RetrievalOptions {
   vectorWeight?: number;    // 向量检索权重
@@ -19,6 +20,21 @@ export interface RetrievalOptions {
   useBM25?: boolean;        // 是否使用 BM25 检索（默认 true）
   useLayer3?: boolean;      // 是否检索 Layer 3（默认 true）
   useLayer1?: boolean;      // 是否检索 Layer 1（默认 true）
+  target_type?: 'memory' | 'resource' | 'skill' | 'all'; // 按类型过滤
+  include_abstract?: boolean; // 是否包含 L0 摘要（默认 true）
+  include_overview?: boolean; // 是否包含 L1 概览（默认 true）
+}
+
+/**
+ * 带 L0/L1 摘要的记忆条目
+ */
+export interface MemoryWithSummary extends Memory {
+  /** L0 一句话摘要 */
+  abstract?: string;
+  /** L1 核心信息概览 */
+  overview?: string;
+  /** 是否需要加载完整内容（当摘要不足以判断时） */
+  load_full_content?: boolean;
 }
 
 const DEFAULT_OPTIONS: RetrievalOptions = {
@@ -28,11 +44,14 @@ const DEFAULT_OPTIONS: RetrievalOptions = {
   minScore: 0.5,
   useBM25: true,
   useLayer3: true,
-  useLayer1: true
+  useLayer1: true,
+  include_abstract: true,
+  include_overview: true
 };
 
 export class HybridRetrieval {
   private bm25Layer1: BM25Retriever | null = null;
+  private queryRewriter: QueryRewriter;
 
   // L1 缓存
   private layer1Cache: {
@@ -50,16 +69,17 @@ export class HybridRetrieval {
   private readonly LAYER1_CACHE_TTL_MS = 5000;
 
   constructor(
-    private memoryStore: any,           // MemoryStore (Layer 2)
+    private memoryStore: any /* MemoryStore */,           // MemoryStore (Layer 2)
     private archiveStore: ArchiveStore,  // ArchiveStore (Layer 3)
-    private embeddingService: any,      // EmbeddingService
+    private embeddingService: any /* EmbeddingService */,      // EmbeddingService
     private memoryMDStore: MemoryMDStore, // MemoryMDStore (Layer 1)
-    private fragmentStore: any = null,   // FragmentStore (Layer 4, 兜底用)
+    private fragmentStore: any /* FragmentStore */ = null,   // FragmentStore (Layer 4, 兜底用)
     bm25Config?: any                    // L1 BM25 配置
   ) {
     if (bm25Config !== undefined) {
       this.bm25Layer1 = new BM25Retriever(bm25Config);
     }
+    this.queryRewriter = new QueryRewriter();
   }
 
   /**
@@ -67,22 +87,47 @@ export class HybridRetrieval {
    * Layer 1 + Layer 2 + Layer 3：主力检索
    * Layer 4：兜底检索（当主力结果不足时）
    */
-  async retrieve(query: string, options: RetrievalOptions = {}): Promise<Memory[]> {
+  async retrieve(query: string, options: RetrievalOptions = {}): Promise<MemoryWithSummary[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
-    const queryEmbedding = await this.embeddingService.embed(query);
 
-    const mainResults = await this.searchMainLayers(query, queryEmbedding, opts);
+    // Step 1: Query Rewriting — 改写自然语言查询为精确关键词
+    const rewritten = this.queryRewriter.rewrite(query);
+    if (rewritten.strategies.length > 0) {
+      console.log(`[QueryRewriter] 改写策略: ${rewritten.strategies.join(', ')}`);
+    }
 
-    let fallbackResults: Memory[] = [];
+    // Step 2: 用改写后的 query 做 embedding（更精确的向量）
+    const queryEmbedding = await this.embeddingService.embed(rewritten.rewritten);
+
+    const mainResults = await this.searchMainLayers(rewritten.rewritten, queryEmbedding, opts);
+
+    let fallbackResults: MemoryWithSummary[] = [];
     if (this.fragmentStore) {
-      fallbackResults = await this.searchLayer4Fallback(query, queryEmbedding, opts.limit!);
+      fallbackResults = await this.searchLayer4Fallback(rewritten.rewritten, queryEmbedding, opts.limit!);
     }
 
     const merged = this.mergeWithFallback(mainResults, fallbackResults);
-    const boosted = this.boostL4Results(merged, query, queryEmbedding);
+    const boosted = this.boostL4Results(merged, rewritten.rewritten, queryEmbedding);
     const reranked = this.mmrRerank(boosted, queryEmbedding, opts.limit!);
 
+    // Step 3: 添加 L0/L1 摘要（如果配置了包含）
+    if (opts.include_abstract || opts.include_overview) {
+      return reranked.map(m => ({
+        ...m,
+        abstract: opts.include_abstract ? m.abstract : undefined,
+        overview: opts.include_overview ? m.overview : undefined,
+        load_full_content: false // 默认不需要加载完整内容
+      }));
+    }
+
     return reranked;
+  }
+
+  /**
+   * 加载完整记忆内容（按需）
+   */
+  async loadFullContent(memoryId: string): Promise<Memory | null> {
+    return this.memoryStore.getById(memoryId);
   }
 
   /**
@@ -131,7 +176,9 @@ export class HybridRetrieval {
         updatedAt: r.timestamp,
         sourceFragments: [],
         layer: 4,
-        agent: r.agent ?? "unknown"
+        agent: r.agent ?? "unknown",
+        // 带上失败标记：system.promoteFragmentFromLayer4 用它跳过已知提炼失败的碎片
+        isFailed: (r as any).isFailed ?? (r as any).is_failed ?? false
       }));
     } catch (error) {
       console.error("[HybridRetrieval] Layer 4 fallback failed:", error);
@@ -176,14 +223,20 @@ export class HybridRetrieval {
 
     // === Layer 2 向量检索 ===
     const layer2Vector = await this.memoryStore.search(queryEmbedding, opts.limit! * 2);
+
+    // 按类型过滤（如果在选项中指定了 target_type）
+    const filteredByType = opts.target_type && opts.target_type !== 'all'
+      ? layer2Vector.filter((m: Memory) => m.type === opts.target_type)
+      : layer2Vector;
+
     const layer2Ids = new Set<string>();
 
-    for (let i = 0; i < layer2Vector.length; i++) {
-      const m = layer2Vector[i];
+    for (let i = 0; i < filteredByType.length; i++) {
+      const m = filteredByType[i];
       layer2Ids.add(m.id);
       results.push({
         ...m,
-        vectorScore: 1 - (i / Math.max(1, layer2Vector.length)),
+        vectorScore: 1 - (i / Math.max(1, filteredByType.length)),
         bm25Score: 0,
         layer: 2
       });
@@ -192,7 +245,13 @@ export class HybridRetrieval {
     // === Layer 2 FTS 检索（LanceDB 原生，不走全量加载） ===
     if (opts.useBM25) {
       const layer2Fts = await this.ftsSearchLayer2(query, opts.limit! * 2);
-      for (const m of layer2Fts) {
+
+      // FTS 结果也按类型过滤
+      const filteredFts = opts.target_type && opts.target_type !== 'all'
+        ? layer2Fts.filter((m: Memory) => m.type === opts.target_type)
+        : layer2Fts;
+
+      for (const m of filteredFts) {
         if (layer2Ids.has(m.id)) {
           const existing = results.find(r => r.id === m.id);
           if (existing) {
@@ -471,7 +530,7 @@ export class HybridRetrieval {
     }
 
     return results.map(m => {
-      if ((m as any).layer === 4) {
+      if (m.layer === 4) {
         return {
           ...m,
           embedding: queryEmbedding,
@@ -506,8 +565,8 @@ export class HybridRetrieval {
         }
         // L4: combinedScore 范围约 0.5-1.0（sigmoid 归一化后的 BM25 + 标准化向量分）
         // 用 combinedScore 直接作为 relevance，0.5 以下说明 FTS 和向量都没命中
-        if ((m as any).layer === 4 && typeof (m as any).score === 'number') {
-          const combinedScore = (m as any).score;
+        if (m.layer === 4 && typeof m.score === 'number') {
+          const combinedScore = m.score;
           if (combinedScore >= 0.5) {
             relevance = combinedScore; // 0.5~1.0
           } else {

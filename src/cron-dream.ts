@@ -104,6 +104,10 @@ async function notifyOpenClawFeishu(result: DreamResult): Promise<void> {
   const durationSec = Math.round(result.durationMs / 1000);
   const msg = `🧠 做梦报告\n\n• 处理碎片：${result.processedFragments} 条\n• 新增记忆：+${result.added} 条\n• 淘汰/降级：${result.pruned}/${result.demoted}\n• 耗时：${durationSec} 秒\n\n✅ Dream Loop 完成`;
 
+  // 本地落盘兜底：gateway 不可用时写入日志文件
+  const FALLBACK_LOG = path.join(__dirname, "..", "data", "dream_report.log");
+  const fallbackEntry = `[${new Date().toISOString()}] processed=${result.processedFragments} added=${result.added} pruned=${result.pruned} demoted=${result.demoted} duration=${durationSec}s\n`;
+
   try {
     const res = await fetch(`${GATEWAY_URL}/tools/invoke`, {
       method: "POST",
@@ -126,9 +130,13 @@ async function notifyOpenClawFeishu(result: DreamResult): Promise<void> {
       console.log("[cron-dream] Feishu notification sent successfully");
     } else {
       console.error("[cron-dream] Feishu notification failed:", data.error?.message);
+      // gateway 响应了但发送失败 → 落盘兜底
+      fs.appendFileSync(FALLBACK_LOG, fallbackEntry);
     }
   } catch (e: any) {
     console.error("[cron-dream] Failed to send Feishu notification:", e.message);
+    // gateway 不可达 → 落盘兜底
+    fs.appendFileSync(FALLBACK_LOG, fallbackEntry);
   }
 }
 
@@ -146,6 +154,15 @@ async function runDream() {
     console.log("[cron-dream] Another dream process is running, skip this run.");
     process.exit(0); // 并发冲突时直接退出，保证同一时刻仅一个做梦进程执行
   }
+
+  // 硬性看门狗：不管内部发生什么，超过上限就强制退出。
+  // 锁由下面注册的 process.on('exit') 钩子释放，所以这里 exit 不会留死锁。
+  const MAX_RUNTIME_MIN = Math.max(1, parseInt(process.env.DREAM_MAX_RUNTIME_MIN || "50", 10));
+  const watchdog = setTimeout(() => {
+    console.error(`[cron-dream] 运行超过 ${MAX_RUNTIME_MIN} 分钟硬上限，强制退出（锁由 exit 钩子释放）`);
+    process.exit(2);
+  }, MAX_RUNTIME_MIN * 60 * 1000);
+  watchdog.unref(); // 不阻止进程正常结束时退出
 
   // 启动时写入 trigger 文件（running 状态）
   writeTriggerFile({
@@ -166,6 +183,25 @@ async function runDream() {
 
     // Dream 完成后同步到 L1 缓存
     await ms.memories.syncToLayer1();
+
+    // 每月维护：compact 小文件 + 清理历史版本（距上次不足 28 天会自动跳过）
+    // 失败不影响做梦结果，包在 try 里兜住
+    try {
+      const nodePath = require("path");
+      const { runMonthlyOptimize } = require("./maintenance/optimize");
+      const markerPath = nodePath.join(nodePath.dirname(config.dataDir), ".last_optimize");
+      const opt = await runMonthlyOptimize((ms as any).db, markerPath);
+      if (opt.ran) {
+        console.log(
+          "[cron-dream] 每月维护完成:",
+          opt.tables.map((t: any) => `${t.name}:${t.rowsBefore}→${t.rowsAfter}`).join(", ")
+        );
+      } else {
+        console.log(`[cron-dream] 每月维护跳过: ${opt.skippedReason}`);
+      }
+    } catch (e: any) {
+      console.warn("[cron-dream] 每月维护失败（不影响做梦）:", e.message);
+    }
 
     console.log("[cron-dream] Dream completed:", JSON.stringify({
       triggered: result.triggered,

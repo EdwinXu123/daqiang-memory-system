@@ -110,9 +110,14 @@ export class DreamingService {
     const scored = await this.scoreMemories(deduplicated);
     this.eventLogger?.consolidateStep("score", Date.now() - t5, `input=${deduplicated.length} → output=${scored.length}`);
 
+    // 6. 生成 L0/L1 摘要
+    const t6 = Date.now();
+    const withSummaries = await this.generateSummaries(scored);
+    this.eventLogger?.consolidateStep("summarize", Date.now() - t6, `input=${scored.length} → output=${withSummaries.length}`);
+
     this.eventLogger?.consolidateEnd(batchId, summarizedFragments.length, scored.length, Date.now() - t1);
 
-    return scored;
+    return withSummaries;
   }
 
   /**
@@ -587,6 +592,50 @@ export class DreamingService {
     }
 
     return null;
+  }
+
+  /**
+   * 生成 L0/L1 摘要
+   */
+  private async generateSummaries(memories: Memory[]): Promise<Memory[]> {
+    if (memories.length === 0) {
+      return memories;
+    }
+
+    // 只处理没有摘要的记忆
+    const needSummary = memories.filter(m => !m.abstract);
+    if (needSummary.length === 0) {
+      return memories;
+    }
+
+    // 构建 prompt
+    const numberedText = needSummary.map((m, i) => `[${i}] ${m.content}`).join("\n---\n");
+    const prompt = DREAM_PROMPTS.summarizeAbstract
+      .replace("{memories}", numberedText);
+
+    try {
+      const response = await this.llmComplete(prompt, "abstract");
+      const parsed = this.parseJson<{ summaries: Array<{ abstract: string; overview: string }> }>(response);
+
+      if (parsed?.summaries) {
+        return memories.map(m => {
+          const idx = needSummary.indexOf(m);
+          if (idx >= 0 && parsed.summaries[idx]) {
+            return {
+              ...m,
+              abstract: parsed.summaries[idx].abstract || m.abstract,
+              overview: parsed.summaries[idx].overview || m.overview
+            };
+          }
+          return m;
+        });
+      }
+    } catch (error) {
+      console.error("[DreamingService] Failed to generate summaries:", error);
+    }
+
+    // 失败时返回原样
+    return memories;
   }
 
   /**

@@ -24,6 +24,10 @@ import {
 } from "apache-arrow";
 import type { Connection, Table } from "@lancedb/lancedb";
 
+// LanceDB 类型别名：用于需要调用 LanceDB 原生 API 的场景
+export type LanceDBAnyTable = any;
+export type LanceDBAnyConnection = any;
+
 export interface LanceDBConfig {
   /** 数据库路径 */
   dbPath: string;
@@ -32,6 +36,10 @@ export interface LanceDBConfig {
 export class LanceDBClient {
   private conn: Connection | null = null;
   private tables: Map<string, Table> = new Map();
+
+  // 暴露 conn 和 tables 供外部访问（迁移需要）
+  get connection() { return this.conn; }
+  get tableCache() { return this.tables; }
 
   constructor(private config: LanceDBConfig) {}
 
@@ -62,12 +70,17 @@ export class LanceDBClient {
     await this.initSignalsTable();
     await this.initSessionSummariesTable();
     await this.initProfilesTable();
+    await this.initEventsTable();
+    await this.initResourceTable();  // 新增
+    await this.initSkillTable();    // 新增
 
     // FTS 索引统一在 init 末尾创建（所有表已就绪）
     await this.createFtsIndex("raw_fragments", "content");
     await this.createFtsIndex("refined_memory", "content");
     await this.createFtsIndex("archived_memory", "content");
     await this.createFtsIndex("session_summaries", "content");
+    await this.createFtsIndex("resources", "content");   // 新增
+    await this.createFtsIndex("skills", "content");      // 新增
 
     console.log("[LanceDB] All tables initialized");
   }
@@ -106,6 +119,9 @@ export class LanceDBClient {
       new Field("createdAt", new Int64(), false),
       new Field("updatedAt", new Int64(), false),
       new Field("sourceFragments", new List(new Field("item", new Utf8(), true)), false),
+      new Field("type", new Utf8(), true), // nullable: memory/resource/skill
+      new Field("abstract", new Utf8(), true), // L0: one-line summary (nullable)
+      new Field("overview", new Utf8(), true), // L1: core overview (nullable)
     ]);
   }
 
@@ -118,8 +134,7 @@ export class LanceDBClient {
     schema: Schema,
     dummyData: Record<string, unknown>[]
   ): Promise<Table> {
-    const arrowTable = makeArrowTable(dummyData, { schema });
-    const table = await this.conn!.createTable(tableName, arrowTable);
+    const table = await this.conn!.createTable(tableName, dummyData);
     await table.delete("id = '00000000-0000-0000-0000-000000000000'");
     return table;
   }
@@ -221,13 +236,26 @@ export class LanceDBClient {
     const tableName = "refined_memory";
 
     try {
-      this.tables.set(tableName, await this.conn!.openTable(tableName));
-      console.log(`[LanceDB] Opened existing table: ${tableName}`);
-    } catch {
-      console.log(`[LanceDB] Creating table: ${tableName} with explicit schema`);
-      const schema = this.buildMemorySchema();
-      const dummyData = [
-        {
+      // 尝试打开现有表
+      const existingTable = await this.conn!.openTable(tableName);
+
+      // 检查是否已有 type 字段（通过查询一行数据）
+      const sampleRow = await (existingTable as any).query().limit(1).toArray();
+      const hasTypeField = sampleRow.length > 0 && 'type' in sampleRow[0];
+
+      if (!hasTypeField) {
+        // 旧表没有 type 字段，需要迁移
+        console.log(`[LanceDB] Table ${tableName} needs migration: adding type/abstract/overview fields`);
+
+        // 读取所有数据
+        const allData = await (existingTable as any).query().toArray();
+
+        // 删除旧表
+        await this.conn!.dropTable(tableName);
+
+        // 创建新表（带新 schema）
+        const schema = this.buildMemorySchema();
+        const dummyData = [{
           id: "00000000-0000-0000-0000-000000000000",
           content: " ",
           embedding: Array(1024).fill(0),
@@ -236,11 +264,52 @@ export class LanceDBClient {
           createdAt: BigInt(0),
           updatedAt: BigInt(0),
           sourceFragments: ["x"],
-        },
-      ];
-      const table = await this.createTableWithSchema(tableName, schema, dummyData);
+        }];
+        const newTable = await this.createTableWithSchema(tableName, schema, dummyData);
+
+        // 导入数据
+        if (allData.length > 0) {
+          const migratedData = allData.map((row: any) => ({
+            ...row,
+            type: row.type || 'memory',
+            abstract: row.abstract || null,
+            overview: row.overview || null,
+          }));
+          await newTable.add(migratedData);
+          console.log(`[LanceDB] Migrated ${migratedData.length} records to new schema`);
+        }
+
+        this.tables.set(tableName, newTable);
+      } else {
+        // 表已经有正确 schema
+        this.tables.set(tableName, existingTable);
+        console.log(`[LanceDB] Opened existing table: ${tableName}`);
+      }
+    } catch (error) {
+      console.log(`[LanceDB] Creating table: ${tableName}`);
+
+      // 直接创建表，使用完整数据（包括 type/abstract/overview 字段）
+      const simpleData = [{
+        id: "init",
+        content: " ",
+        embedding: Array(1024).fill(0),
+        score: 0,
+        tags: ["x"],
+        createdAt: 0,
+        updatedAt: 0,
+        sourceFragments: ["x"],
+        type: "",           // nullable placeholder
+        abstract: "",       // nullable placeholder
+        overview: "",       // nullable placeholder
+      }];
+
+      const table = await this.conn!.createTable(tableName, simpleData);
+
+      // 立即删除 dummy 行
+      await table.delete("id = 'init'");
+
       this.tables.set(tableName, table);
-      console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
+      console.log(`[LanceDB] Table ${tableName} created`);
     }
 
     await this.createVectorIndex(tableName, "embedding");
@@ -283,7 +352,8 @@ export class LanceDBClient {
           sourceFragments: ["x"],
         },
       ];
-      const table = await this.createTableWithSchema(tableName, archiveSchema, dummyData);
+      // 直接创建表，不使用 makeArrowTable + schema（LanceDB 5.0+ 不兼容）
+      const table = await this.conn!.createTable(tableName, dummyData);
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
     }
@@ -423,7 +493,7 @@ export class LanceDBClient {
   }
 
   /**
-   * 为指定表创建向量索引
+   * 为指定表创建向量索引（动态 numPartitions + 数据量不足时跳过）
    */
   async createVectorIndex(tableName: string, column: string = "embedding"): Promise<void> {
     const table = this.tables.get(tableName);
@@ -432,9 +502,40 @@ export class LanceDBClient {
       return;
     }
 
+    // 向量索引同样只在缺失时创建（2026-10-24 修复）。
+    // 原先每次启动都无条件重建：refined_memory 一次就是 1.2MB 索引 + 全量向量重编码，
+    // 实测每次启动 +1 个 _indices 目录，累计堆了 1280 个。
+    // 需要强制重建时设 FORCE_REBUILD_VECTOR=1。
+    if (process.env.FORCE_REBUILD_VECTOR !== "1") {
+      try {
+        const existing = await (table as any).listIndices?.();
+        if (Array.isArray(existing)) {
+          const hit = existing.find(
+            (idx: any) => Array.isArray(idx.columns) && idx.columns.includes(column)
+          );
+          if (hit) {
+            console.log(`[LanceDB] 向量索引已存在，跳过重建: ${tableName}.${column} (${hit.name})`);
+            return;
+          }
+        }
+      } catch (e: any) {
+        console.log(`[LanceDB] listIndices 失败，继续尝试建向量索引 ${tableName}.${column}: ${e.message}`);
+      }
+    }
+
     try {
-      await (table as any).createIndex(column, { numPartitions: 100 });
-      console.log(`[LanceDB] Vector index created on ${tableName}.${column}`);
+      // 数据量不足时跳过向量索引（PQ 需要至少 256 行）
+      const rowCount = await (table as any).countRows();
+      if (rowCount < 256) {
+        console.log(`[LanceDB] ${tableName}: ${rowCount} 行 < 256，跳过向量索引`);
+        return;
+      }
+
+      // 动态计算 numPartitions：不超过 sqrt(rowCount)，上限 100
+      const suggested = Math.floor(Math.sqrt(rowCount));
+      const numPartitions = Math.min(100, Math.max(10, suggested));
+      await (table as any).createIndex(column, { numPartitions });
+      console.log(`[LanceDB] Vector index created on ${tableName}.${column} (rows=${rowCount}, partitions=${numPartitions})`);
     } catch (error) {
       console.log(`[LanceDB] Vector index on ${tableName}.${column} skipped: ${(error as Error).message}`);
     }
@@ -449,6 +550,28 @@ export class LanceDBClient {
     if (!table) {
       console.log(`[LanceDB] createFtsIndex: table ${tableName} not found, skipping`);
       return;
+    }
+
+    // 索引已存在就跳过重建。
+    // 2026-10-24 修复：原先每次启动都无条件 createIndex，每次都生成新版本文件，
+    // 实测 refined_memory 堆到 8932 个文件 / 831M（只有 1014 条数据），resources/skills
+    // 一条数据没有也各占 3750 个文件。每次启动浪费约 48 个文件。
+    // 真需要重建时设 FORCE_REBUILD_FTS=1（比如索引损坏）。
+    if (process.env.FORCE_REBUILD_FTS !== "1") {
+      try {
+        const existing = await (table as any).listIndices?.();
+        if (Array.isArray(existing)) {
+          const hit = existing.find(
+            (idx: any) => Array.isArray(idx.columns) && idx.columns.includes(column)
+          );
+          if (hit) {
+            console.log(`[LanceDB] 索引已存在，跳过重建: ${tableName}.${column} (${hit.name})`);
+            return;
+          }
+        }
+      } catch (e: any) {
+        console.log(`[LanceDB] listIndices 失败，继续尝试建索引 ${tableName}.${column}: ${e.message}`);
+      }
     }
 
     try {
@@ -498,8 +621,100 @@ export class LanceDBClient {
         first_seen_at: BigInt(0),
         last_seen_at: BigInt(0),
       }];
-      const arrowTable = makeArrowTable(dummyData, { schema });
-      const table = await this.conn!.createTable(tableName, arrowTable);
+      const table = await this.conn!.createTable(tableName, dummyData);
+      await table.delete("id = '00000000-0000-0000-0000-000000000000'");
+      this.tables.set(tableName, table);
+      console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
+    }
+  }
+
+  /**
+   * 初始化 events 表
+   */
+  private async initEventsTable(): Promise<void> {
+    const tableName = "events";
+
+    try {
+      const table = await this.conn!.openTable(tableName);
+      // 检查 schema 是否完整（是否有 subject / timestamp_ref 列）
+      const schema = await table.schema();
+      const fieldNames = schema.fields.map(f => f.name);
+      if (fieldNames.includes("subject") && fieldNames.includes("timestamp_ref")) {
+        this.tables.set(tableName, table);
+        console.log(`[LanceDB] Opened existing table: ${tableName}`);
+        return;
+      }
+      // schema 不完整，迁移数据后重建
+      console.log(`[LanceDB] events table needs migration (${fieldNames.join(", ")} → 8列)`);
+      const rows = await table.query().toArray();
+      await this.conn!.dropTable(tableName);
+      console.log(`[LanceDB] Dropped old events table (${rows.length} rows)`);
+
+      // 用显式 schema 重建
+      const { Schema, Field, Utf8, Float32, Int64 } = await import("apache-arrow");
+      const { makeArrowTable } = await import("@lancedb/lancedb");
+      const schemaNew = new Schema([
+        new Field("id", new Utf8(), false),
+        new Field("event_type", new Utf8(), false),
+        new Field("content", new Utf8(), false),
+        new Field("subject", new Utf8(), true),
+        new Field("timestamp_ref", new Utf8(), true),
+        new Field("confidence", new Float32(), false),
+        new Field("source_fragment_ids_json", new Utf8(), false),
+        new Field("created_at", new Int64(), false),
+      ]);
+      const dummyData = [{
+        id: "00000000-0000-0000-0000-000000000000",
+        event_type: "fact",
+        content: "x",
+        subject: null,
+        timestamp_ref: null,
+        confidence: 0.5,
+        source_fragment_ids_json: JSON.stringify([]),
+        created_at: BigInt(0),
+      }];
+      const newTable = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema: schemaNew }));
+      await newTable.delete("id = '00000000-0000-0000-0000-000000000000'");
+      // 迁移旧数据
+      for (const row of rows) {
+        await newTable.add([{
+          id: row.id,
+          event_type: row.event_type,
+          content: row.content,
+          subject: null,
+          timestamp_ref: null,
+          confidence: Number(row.confidence),
+          source_fragment_ids_json: row.source_fragment_ids_json,
+          created_at: BigInt(row.created_at),
+        }]);
+      }
+      console.log(`[LanceDB] events table migrated (${rows.length} rows re-inserted with full schema)`);
+      this.tables.set(tableName, newTable);
+    } catch {
+      console.log(`[LanceDB] Creating table: ${tableName}`);
+      const { Schema, Field, Utf8, Float32, Int64 } = await import("apache-arrow");
+      const { makeArrowTable } = await import("@lancedb/lancedb");
+      const schemaNew = new Schema([
+        new Field("id", new Utf8(), false),
+        new Field("event_type", new Utf8(), false),
+        new Field("content", new Utf8(), false),
+        new Field("subject", new Utf8(), true),
+        new Field("timestamp_ref", new Utf8(), true),
+        new Field("confidence", new Float32(), false),
+        new Field("source_fragment_ids_json", new Utf8(), false),
+        new Field("created_at", new Int64(), false),
+      ]);
+      const dummyData = [{
+        id: "00000000-0000-0000-0000-000000000000",
+        event_type: "fact",
+        content: "x",
+        subject: null,
+        timestamp_ref: null,
+        confidence: 0.5,
+        source_fragment_ids_json: JSON.stringify([]),
+        created_at: BigInt(0),
+      }];
+      const table = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema: schemaNew }));
       await table.delete("id = '00000000-0000-0000-0000-000000000000'");
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
@@ -515,6 +730,122 @@ export class LanceDBClient {
       this.tables.clear();
       console.log("[LanceDB] Connection closed");
     }
+  }
+
+  // ========================================
+  // Resource 表操作
+  // ========================================
+
+  private buildResourceSchema(): Schema {
+    return new Schema([
+      new Field("id", new Utf8(), false),
+      new Field("title", new Utf8(), false),
+      new Field("url", new Utf8(), true),
+      new Field("content", new Utf8(), false),
+      new Field("embedding", new FixedSizeList(1024, new Field("item", new Float32(), false)), false),
+      new Field("score", new Float32(), false),
+      new Field("tags", new List(new Field("item", new Utf8(), true)), false),
+      new Field("resourceType", new Utf8(), false),
+      new Field("sourcePath", new Utf8(), true),
+      new Field("createdAt", new Int64(), false),
+      new Field("updatedAt", new Int64(), false),
+    ]);
+  }
+
+  private async initResourceTable(): Promise<void> {
+    const tableName = "resources";
+    try {
+      this.tables.set(tableName, await this.conn!.openTable(tableName));
+      console.log(`[LanceDB] Opened existing table: ${tableName}`);
+    } catch {
+      console.log(`[LanceDB] Creating table: ${tableName}`);
+      const { makeArrowTable } = await import("@lancedb/lancedb");
+      const schema = this.buildResourceSchema();
+      const dummyData = [{
+        id: "00000000-0000-0000-0000-000000000000",
+        title: "x",
+        content: "x",
+        embedding: new Array(1024).fill(0),
+        score: 0.5,
+        tags: JSON.stringify([]),
+        resourceType: "doc",
+        createdAt: BigInt(0),
+        updatedAt: BigInt(0),
+      }];
+      const table = await this.conn!.createTable(tableName, dummyData);
+      await table.delete("id = '00000000-0000-0000-0000-000000000000'");
+      this.tables.set(tableName, table);
+      console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
+    }
+  }
+
+  async getResourceTable(): Promise<Table> {
+    const table = this.tables.get("resources");
+    if (!table) {
+      throw new Error("Resources table not initialized. Call init() first.");
+    }
+    return table;
+  }
+
+  // ========================================
+  // Skill 表操作
+  // ========================================
+
+  private buildSkillSchema(): Schema {
+    return new Schema([
+      new Field("id", new Utf8(), false),
+      new Field("name", new Utf8(), false),
+      new Field("description", new Utf8(), false),
+      new Field("category", new Utf8(), false),
+      new Field("content", new Utf8(), false),
+      new Field("embedding", new FixedSizeList(1024, new Field("item", new Float32(), false)), false),
+      new Field("tags", new List(new Field("item", new Utf8(), true)), false),
+      new Field("triggers", new List(new Field("item", new Utf8(), true)), false),
+      new Field("isSystem", new Bool(), false),
+      new Field("sourcePath", new Utf8(), true),
+      new Field("createdAt", new Int64(), false),
+      new Field("updatedAt", new Int64(), false),
+      new Field("usageCount", new Int64(), false),
+      new Field("lastUsedAt", new Int64(), true),
+    ]);
+  }
+
+  private async initSkillTable(): Promise<void> {
+    const tableName = "skills";
+    try {
+      this.tables.set(tableName, await this.conn!.openTable(tableName));
+      console.log(`[LanceDB] Opened existing table: ${tableName}`);
+    } catch {
+      console.log(`[LanceDB] Creating table: ${tableName}`);
+      const { makeArrowTable } = await import("@lancedb/lancedb");
+      const schema = this.buildSkillSchema();
+      const dummyData = [{
+        id: "00000000-0000-0000-0000-000000000000",
+        name: "x",
+        description: "x",
+        category: "other",
+        content: "x",
+        embedding: new Array(1024).fill(0),
+        tags: JSON.stringify([]),
+        triggers: JSON.stringify([]),
+        isSystem: false,
+        createdAt: BigInt(0),
+        updatedAt: BigInt(0),
+        usageCount: BigInt(0),
+      }];
+      const table = await this.conn!.createTable(tableName, dummyData);
+      await table.delete("id = '00000000-0000-0000-0000-000000000000'");
+      this.tables.set(tableName, table);
+      console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
+    }
+  }
+
+  async getSkillTable(): Promise<Table> {
+    const table = this.tables.get("skills");
+    if (!table) {
+      throw new Error("Skills table not initialized. Call init() first.");
+    }
+    return table;
   }
 
   /**

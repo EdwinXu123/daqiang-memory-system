@@ -8,9 +8,11 @@ import { FragmentStore } from "../data/fragments";
 import { MemoryStore } from "../data/memory-store";
 import { ArchiveStore } from "../data/archive";
 import { DreamingService } from "./consolidate";
+import { normalizeForCompare, isDuplicateContent } from "../utils/content-normalize";
 import { SynapsePruner } from "./pruner";
 import { FragmentSignalStore } from "../data/fragment-signals";
 import { EventStore } from "../data/event-store";
+import { ProfileStore } from "../data/profile";
 import { CheckpointStore, DreamCheckpoint } from "../data/checkpoint";
 import { DreamEventLogger } from "../utils/event-logger";
 import * as fs from "fs";
@@ -33,6 +35,8 @@ export interface DreamConfig {
   memoryMdPath?: string;
   /** data 目录（用于 checkpoint 存储） */
   dataDir?: string;
+  /** 碎片过期天数 */
+  ttlDays?: number;
 }
 
 export interface DreamResult {
@@ -47,10 +51,11 @@ export interface DreamResult {
 }
 
 export class DreamLoop {
-  private config: any;
+  private config: DreamConfig;
   private checkpointStore: CheckpointStore;
   private eventLogger: DreamEventLogger;
   private eventStore?: EventStore;
+  private profileStore?: ProfileStore;
 
   constructor(
     private fragmentStore: FragmentStore,
@@ -61,7 +66,8 @@ export class DreamLoop {
     private signalStore: FragmentSignalStore,
     config: DreamConfig,
     eventLogger?: DreamEventLogger,
-    eventStore?: EventStore
+    eventStore?: EventStore,
+    profileStore?: ProfileStore
   ) {
     this.config = {
       scheduledMode: config.scheduledMode ?? "on",
@@ -71,11 +77,12 @@ export class DreamLoop {
       scheduledHour: config.scheduledHour ?? 3,
       memoryMdPath: config.memoryMdPath ?? "MEMORY.md",
       dataDir: config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md"),
-      ttlDays: config.dreaming?.ttlDays ?? 180
+      ttlDays: config.ttlDays ?? 180
     };
     this.checkpointStore = new CheckpointStore(config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md"));
     this.eventLogger = eventLogger ?? new DreamEventLogger(this.config.dataDir);
     this.eventStore = eventStore;
+    this.profileStore = profileStore;
   }
 
   /**
@@ -158,10 +165,26 @@ export class DreamLoop {
     let totalAdded = 0;
     let totalDemoted = 0;
     let totalDeleted = 0;
-    const BATCH_SIZE = this.config.batchSize;
+    const BATCH_SIZE = this.config.batchSize ?? 50;
+
+    // ---- 硬性保护：防止 LanceDB 持续故障时进程永久挂死并占着锁 ----
+    // 历史上出过：进程挂一夜、锁不释放、后续几天的做梦全被静默拒绝
+    const MAX_CONSECUTIVE_FAILURES = Math.max(1, parseInt(process.env.DREAM_MAX_CONSECUTIVE_FAILURES || "5", 10));
+    const MAX_DURATION_MS = Math.max(1, parseInt(process.env.DREAM_MAX_DURATION_MIN || "45", 10)) * 60 * 1000;
+    let consecutiveFailures = 0;
+    let abortedEarly = false;
 
     // 循环处理所有未做梦的碎片（每批独立容错，失败不影响其他批次）
     while (true) {
+      // 总时长保护：超时提前收工，checkpoint 保留给下次续传
+      const elapsedMs = Date.now() - startTime;
+      if (elapsedMs > MAX_DURATION_MS) {
+        console.error(
+          `[DreamLoop] 已运行 ${Math.round(elapsedMs / 60000)} 分钟，超过上限 ${Math.round(MAX_DURATION_MS / 60000)} 分钟，提前结束（checkpoint 保留）`
+        );
+        abortedEarly = true;
+        break;
+      }
       // getUndreamed 也纳入 try 保护：若查询超时/报错（如 LanceDB 全表扫描 hang），
       // 异常不会冒泡导致整个 run() 崩溃，而是继续重试或等待，避免"只跑两批就停止"的问题。
       let fragments: import("../data/fragments").Fragment[] = [];
@@ -173,12 +196,43 @@ export class DreamLoop {
           true,
           "after"
         );
+        // LanceDB limit 偶发失效的二次兜底
+        if (fragments.length > BATCH_SIZE) {
+          console.log(`[DreamLoop] getUndreamed 返回 ${fragments.length} 条（超 BATCH_SIZE=${BATCH_SIZE}），JS 层截断`);
+          fragments = fragments.slice(0, BATCH_SIZE);
+        }
         this.eventLogger.queryFragments(fragments.length, Date.now() - queryStart);
+
+        // prompt 长度保护：summarize 模板约 600 chars + 每条碎片约 200 chars
+        // Qwen3.5-4B context window ≈ 32K tokens ≈ ~128K chars
+        // 安全上限取 50K chars（留足余量），超限则截断单条碎片内容而非整批丢弃
+        const MAX_PROMPT_CHARS = 50000;
+        const estimatedPromptChars = 600 + fragments.reduce((sum, f) => sum + f.content.length, 0);
+        if (estimatedPromptChars > MAX_PROMPT_CHARS) {
+          const avgPerFragment = Math.ceil(MAX_PROMPT_CHARS / BATCH_SIZE) - 600 / BATCH_SIZE;
+          const maxContentLen = Math.floor(Math.min(avgPerFragment, 800));
+          fragments = fragments.map(f => ({
+            ...f,
+            content: f.content.length > maxContentLen ? f.content.substring(0, maxContentLen) + '…' : f.content
+          }));
+          console.log(`[DreamLoop] 检测到 prompt 过长（估计 ${estimatedPromptChars} chars），已截断单条碎片至 ${maxContentLen} chars`);
+        }
       } catch (e: any) {
-        console.error(`[DreamLoop] getUndreamed 查询失败: ${e?.message}，${this.config.batchIntervalMs / 1000}s 后重试...`);
+        consecutiveFailures++;
+        console.error(
+          `[DreamLoop] getUndreamed 查询失败(连续第 ${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES} 次): ${String(e?.message ?? "")}`
+        );
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+          console.error(`[DreamLoop] 连续失败达上限，放弃本轮。checkpoint 保留，下次自动续传`);
+          abortedEarly = true;
+          break;
+        }
         await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
         continue; // 继续下一轮循环重试
       }
+
+      // 查询成功 → 重置失败计数
+      consecutiveFailures = 0;
 
       if (fragments.length === 0) {
         console.log('[DreamLoop] 所有碎片已处理完毕');
@@ -186,6 +240,7 @@ export class DreamLoop {
       }
 
       batchCount++;
+      const lastFragment = fragments[fragments.length - 1]; // 用于 checkpoint 和失败跳过
       this.eventLogger.batchStart(batchCount, fragments.length);
       console.log(`[DreamLoop] 本批待处理: ${fragments.length} 条未做梦碎片（最早时间戳: ${fragments[0].timestamp}）`);
 
@@ -226,23 +281,31 @@ export class DreamLoop {
           newMemoryIds
         );
 
-        const existingIds = new Set(memories.map(m => m.content.substring(0, 100)));
-        const addedThisBatchContents = new Set<string>();
+        // 查重（2026-10-24 改严）：原先只比 content.substring(0, 100) —— 长内容前 100 字不同就
+        // 放行（漏判），前 100 字相同但后半段不同又会被误杀。现在归一化后比全文 + 子串近似。
+        const existingNormContents = memories.map(m => normalizeForCompare(m.content));
+        const existingNormSet = new Set(existingNormContents);
+        const addedThisBatchNorm: string[] = [];
         let addedThisBatch = 0;
         let skippedExisting = 0;
         let skippedInternal = 0;
         for (const memory of toKeep) {
-          const contentKey = memory.content.substring(0, 100);
+          const contentKey = normalizeForCompare(memory.content);
+          if (!contentKey) continue;
 
-          if (existingIds.has(contentKey)) {
+          // Set 精确命中走 O(1)；未命中才做子串近似比对
+          const isDupExisting = existingNormSet.has(contentKey) ||
+            existingNormContents.some(e => isDuplicateContent(contentKey, e));
+          if (isDupExisting) {
             skippedExisting++;
-            this.eventLogger.l2Skip(batchCount, `duplicate with L2: ${contentKey.substring(0, 30)}...`, 1);
+            this.eventLogger.l2Skip(batchCount, `duplicate with L2: ${memory.content.substring(0, 30)}...`, 1);
             continue;
           }
 
-          if (addedThisBatchContents.has(contentKey)) {
+          const isDupInBatch = addedThisBatchNorm.some(e => isDuplicateContent(contentKey, e));
+          if (isDupInBatch) {
             skippedInternal++;
-            this.eventLogger.l2Skip(batchCount, `duplicate in batch: ${contentKey.substring(0, 30)}...`, 1);
+            this.eventLogger.l2Skip(batchCount, `duplicate in batch: ${memory.content.substring(0, 30)}...`, 1);
             continue;
           }
 
@@ -254,11 +317,10 @@ export class DreamLoop {
             sourceFragments: memory.sourceFragments
           });
           addedThisBatch++;
-          addedThisBatchContents.add(contentKey);
+          addedThisBatchNorm.push(contentKey);
         }
         this.eventLogger.l2Add(batchCount, addedThisBatch, skippedExisting + skippedInternal);
 
-        const lastFragment = fragments[fragments.length - 1];
         totalProcessed += fragments.length;
 
         // 先 markDreamed（幂等操作），成功后再保存 checkpoint
@@ -294,10 +356,86 @@ export class DreamLoop {
         // 下次 cron 启动时重试这批碎片
         console.error(`[DreamLoop] 本批处理失败 (${fragments.length} 碎片), 下次重试: ${error.message}`);
         this.eventLogger.batchEnd(batchCount, 0, 0);
+        // LLM 持续失败（如超时/400）时跳过整批，避免死循环消耗资源
+        // 策略：更新 checkpoint 推进 cursor，让下一轮从下一批开始
+        if (lastFragment) {
+          lastProcessedTimestamp = lastFragment.timestamp;
+          this.checkpointStore.save({
+            lastProcessedTimestamp,
+            lastProcessedId: lastFragment.id,
+            batchCount,
+            totalProcessed,
+            startedAt: Date.now(),
+            updatedAt: Date.now()
+          });
+          console.log(`[DreamLoop] 本批失败已跳过，推进 cursor 至 ${lastFragment.timestamp}`);
+        }
       }
 
-      console.log(`[DreamLoop] 本批完成，等待 ${this.config.batchIntervalMs / 1000} 秒后继续下一批...`);
+      console.log(`[DreamLoop] 本批完成，等待 ${((this.config.batchIntervalMs ?? 3000) / 1000)} 秒后继续下一批...`);
+      // 让出事件循环，给 GC 回收中间对象的机会
       await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
+      // 提示 V8 尝试回收（仅建议，不保证执行）
+      if (global.gc) global.gc();
+    }
+
+    // 提前终止（超时 / 连续失败）：跳过事件提取和过期清理，保留 checkpoint 给下次续传
+    if (abortedEarly) {
+      console.log('[DreamLoop] 本轮提前终止：跳过事件提取与过期清理，checkpoint 已保留');
+      return {
+        triggered: true,
+        pruned: totalDeleted,
+        demoted: totalDemoted,
+        added: totalAdded,
+        deleted: totalDeleted,
+        processedFragments: totalProcessed,
+        memoryLines: await this.getMemoryMdLineCount(),
+        durationMs: Date.now() - startTime
+      };
+    }
+
+    // Step 2.8: L2 容量治理 —— 超过上限时把「低分 + 够老 + 久未召回」的记忆降级到 L3
+    // 注意：降级不是删除。L3 仍在检索范围内，被搜到时 restoreFromLayer3() 会自动把它升回 L2。
+    try {
+      const L2_MAX_COUNT = Math.max(100, parseInt(process.env.DREAM_L2_MAX_COUNT || "2000", 10));
+      const L2_DEMOTE_BATCH = Math.max(1, parseInt(process.env.DREAM_L2_DEMOTE_BATCH || "200", 10));
+      const currentMemories = await this.memoryStore.getAll();
+
+      if (currentMemories.length > L2_MAX_COUNT) {
+        const allIds = currentMemories.map(m => m.id);
+        const statsMap = await this.signalStore.getSignalStatsBatch(allIds);
+        const toDemote = this.pruner.selectDemotions(currentMemories, statsMap, {
+          maxCount: L2_MAX_COUNT,
+          batchLimit: L2_DEMOTE_BATCH,
+          minAgeDays: 30,
+          maxScore: 5,
+        });
+
+        for (const mem of toDemote) {
+          try {
+            await this.archiveStore.add({
+              id: mem.id, // 复用原 ID：回滚/去重都能对上
+              content: mem.content,
+              embedding: mem.embedding || new Array(1024).fill(0),
+              score: mem.score,
+              originalScore: mem.score,
+              reason: "L2 容量治理：低分且久未召回",
+              sourceFragments: mem.sourceFragments,
+            });
+            await this.memoryStore.delete(mem.id);
+            totalDemoted++;
+          } catch (e: any) {
+            console.warn(`[DreamLoop] 降级失败 ${mem.id}: ${e.message}`);
+          }
+        }
+        if (totalDemoted > 0) {
+          console.log(
+            `[DreamLoop] L2 容量治理：降级 ${totalDemoted} 条到 L3（治理前 ${currentMemories.length} 条 / 上限 ${L2_MAX_COUNT}）`
+          );
+        }
+      }
+    } catch (e: any) {
+      console.warn(`[DreamLoop] L2 容量治理失败（不影响本轮做梦）: ${e.message}`);
     }
 
     // Step 3: 事件提取 — 从所有已处理的碎片中提取 fact/decision/commitment/preference/question/foresight
@@ -305,15 +443,34 @@ export class DreamLoop {
       try {
         const { EventExtractor } = await import("./event-extractor");
         const extractor = new EventExtractor(this.eventStore, this.fragmentStore);
-        // 提取所有 dreamed 碎片的 ID（已做梦的）
-        const allDreamed = await this.fragmentStore.getUndreamed(99999, undefined, false, "after");
-        // 实际上需要的是所有 dreamed=true 的碎片，但 getUndreamed 过滤了 dreamed=true
-        // 改用 getAll 然后过滤
+        // 获取所有 dreamed=true 的碎片 ID
         const allFrags = await this.fragmentStore.getAll();
         const dreamedIds = allFrags.filter(f => f.isDreamed).map(f => f.id);
         if (dreamedIds.length > 0) {
           const extractedCount = await extractor.extractAndPersist(dreamedIds);
           console.log(`[DreamLoop] 事件提取完成: ${extractedCount} 个新事件`);
+
+          // Step 3b: 将 fact/decision/preference 类型的事件 upsert 到 ProfileStore
+          if (this.profileStore && extractedCount > 0) {
+            try {
+              const facts = await this.eventStore.getByType("fact");
+              const decisions = await this.eventStore.getByType("decision");
+              const preferences = await this.eventStore.getByType("preference");
+              const allEvents = [...facts, ...decisions, ...preferences];
+              const facets = allEvents.map(e => ({
+                facetType: e.eventType === "decision" ? "preference" : (e.eventType as any),
+                key: `${e.eventType}/${e.content.substring(0, 50)}`,
+                value: e.content,
+                confidence: e.confidence,
+              }));
+              if (facets.length > 0) {
+                await this.profileStore.upsertBatch(facets);
+                console.log(`[DreamLoop] ProfileStore 更新: ${facets.length} 个 facets`);
+              }
+            } catch (pe: any) {
+              console.warn(`[DreamLoop] ProfileStore 更新失败: ${pe.message}`);
+            }
+          }
         }
       } catch (e: any) {
         console.warn(`[DreamLoop] 事件提取失败: ${e.message}`);
@@ -325,14 +482,26 @@ export class DreamLoop {
     let expiredCount = 0;
     if (expiredCandidates.length > 0) {
       console.log(`[DreamLoop] 发现 ${expiredCandidates.length} 条过期候选碎片`);
+
+      // 预加载所有 L2 记忆，构建已晋升碎片 ID 集合（避免循环内全表扫描）
+      const allMemories = await this.memoryStore.getAll();
+      const promotedFragmentIds = new Set<string>();
+      for (const m of allMemories) {
+        for (const fid of (m.sourceFragments || [])) {
+          promotedFragmentIds.add(fid);
+        }
+      }
+
+      // 批量获取信号统计（替代循环内单次查询）
+      const candidateIds = expiredCandidates.map(f => f.id);
+      const signalStatsBatch = await this.signalStore.getSignalStatsBatch(candidateIds);
+
       const idsToExpire: string[] = [];
       for (const frag of expiredCandidates) {
         // 检查是否已被晋升为 Memory
-        const memories = await this.memoryStore.getAll();
-        const isPromoted = memories.some(m => (m.sourceFragments || []).includes(frag.id));
-        if (isPromoted) continue; // 已晋升为 Memory，不删
-        // 检查 recallCount
-        const stats = await this.signalStore.getSignalStats(frag.id);
+        if (promotedFragmentIds.has(frag.id)) continue;
+        // 检查 recallCount（批量查询结果）
+        const stats = signalStatsBatch.get(frag.id) ?? { recallCount: 0 };
         if (stats.recallCount === 0) {
           idsToExpire.push(frag.id);
         }
@@ -341,6 +510,18 @@ export class DreamLoop {
         await this.fragmentStore.markExpired(idsToExpire);
         expiredCount = idsToExpire.length;
         console.log(`[DreamLoop] 标记 ${expiredCount} 条碎片为过期`);
+      }
+
+      // Step 5: 物理删除已过期较久的碎片（释放 LanceDB 表大小和内存）
+      // cleanupAgeDays=90：过期标记后至少90天才物理删除，确保不会误删刚被晋升为记忆的碎片
+      const DELETE_EXPIRED_AGE_DAYS = 90;
+      try {
+        const deletedCount = await this.fragmentStore.deleteExpiredFragments(DELETE_EXPIRED_AGE_DAYS);
+        if (deletedCount > 0) {
+          console.log(`[DreamLoop] 物理删除 ${deletedCount} 条过期碎片`);
+        }
+      } catch (e: any) {
+        console.warn(`[DreamLoop] 物理删除过期碎片失败: ${e.message}`);
       }
     }
 
@@ -372,7 +553,7 @@ export class DreamLoop {
 
   private async getMemoryMdLineCount(): Promise<number> {
     try {
-      const mdPath = this.config.memoryMdPath;
+      const mdPath = this.config.memoryMdPath ?? "DREAM_MEMORY.md";
       if (fs.existsSync(mdPath)) {
         const content = fs.readFileSync(mdPath, "utf-8");
         return content.split("\n").length;
