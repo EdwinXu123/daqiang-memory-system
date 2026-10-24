@@ -446,11 +446,37 @@ export class LanceDBClient {
   }
 
   /**
+   * 连接为空时自动重连。
+   * 背景（2026-10-24）：close() 会把 conn 置 null，而某些调用方（如 OpenClaw hook
+   * 生成会话摘要后调 ms.close()）会对共享单例误用 close()，导致之后所有表访问
+   * 全部抛 "Not connected"。这里做防御性重连，别让一次误用废掉整个进程。
+   */
+  private connectingPromise: Promise<void> | null = null;
+
+  private async ensureConnected(): Promise<void> {
+    if (this.conn) return;
+    if (this.connectingPromise) {
+      await this.connectingPromise;
+      return;
+    }
+    console.log("[LanceDB] 连接为空，自动重连...");
+    this.connectingPromise = (async () => {
+      await this.connect();
+      await this.init();
+    })();
+    try {
+      await this.connectingPromise;
+    } finally {
+      this.connectingPromise = null;
+    }
+  }
+
+  /**
    * 通用：打开任意表
    */
   async openTable(tableName: string): Promise<Table> {
-    if (!this.conn) throw new Error("Not connected");
-    return await this.conn.openTable(tableName);
+    await this.ensureConnected();
+    return await this.conn!.openTable(tableName);
   }
 
   /**
@@ -464,32 +490,32 @@ export class LanceDBClient {
    * 获取记忆表
    */
   async getMemoryTable(): Promise<Table> {
-    if (!this.conn) throw new Error("Not connected");
-    return await this.conn.openTable("refined_memory");
+    await this.ensureConnected();
+    return await this.conn!.openTable("refined_memory");
   }
 
   /**
    * 获取归档表
    */
   async getArchiveTable(): Promise<Table> {
-    if (!this.conn) throw new Error("Not connected");
-    return await this.conn.openTable("archived_memory");
+    await this.ensureConnected();
+    return await this.conn!.openTable("archived_memory");
   }
 
   /**
    * 获取信号表
    */
   async getSignalsTable(): Promise<Table> {
-    if (!this.conn) throw new Error("Not connected");
-    return await this.conn.openTable("fragment_signals");
+    await this.ensureConnected();
+    return await this.conn!.openTable("fragment_signals");
   }
 
   /**
    * 获取会话摘要表
    */
   async getSessionSummariesTable(): Promise<Table> {
-    if (!this.conn) throw new Error("Not connected");
-    return await this.conn.openTable("session_summaries");
+    await this.ensureConnected();
+    return await this.conn!.openTable("session_summaries");
   }
 
   /**
