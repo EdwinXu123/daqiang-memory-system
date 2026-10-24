@@ -414,7 +414,10 @@ async function checkAndSummarizeSession(filePath, sessionKey, allMessages) {
       startTime
     );
 
-    await ms.close();
+    // 不要在这里 ms.close()！
+    // getMemorySystem() 返回的是全局单例，close() 会把 db.conn 置空，
+    // 之后所有走单例的调用都会 failed: Not connected（曾导致 50 次摘要写入失败，
+    // 每重启一次只能成功写 1 条）。hook 是常驻进程，连接就该一直开着。
 
     if (result) {
       process.stderr.write(`[SF] Session 摘要生成: sk=${sessionKey} 消息${validMessages.length}条 摘要="${result.summary.substring(0, 60)}..."\n`);
