@@ -516,6 +516,18 @@ export class MemorySystem {
         return;
       }
 
+      // 0.5 纯 USER 碎片不单独晋级（2026-10-25）
+      // hook 把每条消息单独存碎片：USER 一条、ASSISTANT 一条。检索按相关性返回，
+      // 往往只命中 USER 那条（问题里关键词最密）。单独摘要一条只有问题的碎片，
+      // 输入全是「用户想要什么」、没有任何事实，模型只能挤出「用户请求 X」这种空壳
+      // （实测：查「笑话」→ L2 多了条「用户请求讲笑话。」）。
+      // ASSISTANT 碎片自带完整回答，可单独晋级；USER 碎片不标记、不晋级，
+      // 留给 DreamLoop 批量做梦时与 ASSISTANT 成对处理。
+      if (fragment.from === "user") {
+        console.log(`[MemorySystem] 路B 跳过纯USER碎片(留给批量做梦成对处理): ${fragment.id}`);
+        return;
+      }
+
       // 1. 用 LLM 摘要碎片内容（去掉废话、提炼核心信息）
       let summarizedContent = fragment.content;
       try {

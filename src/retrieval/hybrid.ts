@@ -177,6 +177,9 @@ export class HybridRetrieval {
         sourceFragments: [],
         layer: 4,
         agent: r.agent ?? "unknown",
+        // 带上来源角色：system.promoteFragmentFromLayer4 靠它跳过纯 USER 碎片
+        // （半句对话单独摘必然产出「用户请求 X」空壳，实测踩过）
+        from: r.from ?? "",
         // 带上失败标记：system.promoteFragmentFromLayer4 用它跳过已知提炼失败的碎片
         isFailed: (r as any).isFailed ?? (r as any).is_failed ?? false
       }));
