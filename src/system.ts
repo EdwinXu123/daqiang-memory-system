@@ -489,6 +489,9 @@ export class MemorySystem {
       await this.memories.add({
         content: restoredContent,
         embedding,
+        // L3→L2 恢复是同一个 id 的搬移，不是新内容，跳过语义查重
+        // （否则会被判成「与归档里的自己重复」而恢复失败）
+        skipSemanticDedup: true,
         score: archive.score || 5,
         sourceFragments: archive.sourceFragments || []
       });
