@@ -11,7 +11,17 @@ import { acquireDreamLock, releaseDreamLock } from "./dreaming/lock";
 
 // OpenClaw Gateway 配置（用于发送报告）
 const GATEWAY_URL = process.env.OPENCLAW_GATEWAY_URL || "http://127.0.0.1:18789";
-const GATEWAY_TOKEN = process.env.OPENCLAW_GATEWAY_TOKEN || "";
+const GATEWAY_TOKEN = process.env.OPENCLAW_GATEWAY_TOKEN || (() => {
+    // fallback: read .env.dream at project root (.gitignore excludes it from VCS)
+    try {
+        const envFile = path.join(__dirname, "..", ".env.dream");
+        if (fs.existsSync(envFile)) {
+            const line = fs.readFileSync(envFile, "utf8").split("\n").find((l: string) => l.startsWith("OPENCLAW_GATEWAY_TOKEN="));
+            if (line) return line.split("=").slice(1).join("=").trim();
+        }
+    } catch {}
+    return "";
+})();
 const FEISHU_TARGET = process.env.OPENCLAW_FEISHU_TARGET || "ou_f151193b45187b8848c29463def4ef78";
 
 // 设置工作目录到项目根目录（确保路径正确）
