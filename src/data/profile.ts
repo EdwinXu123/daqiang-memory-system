@@ -438,7 +438,7 @@ export class ProfileStore {
       key: r.key,
       value: r.value,
       confidence: r.confidence ?? 0.5,
-      evidenceCount: r.evidence_count ?? 1,
+      evidenceCount: Number(r.evidence_count ?? 1),
       stability: r.stability ?? 0.0,
       state: r.state as FacetState,
       userState: r.user_state as UserState,
@@ -455,6 +455,15 @@ export class ProfileStore {
       .where(`key = '${key}' AND facet_type = '${facetType}'`)
       .limit(1)
       .toArray();
-    return rows.length > 0 ? rows[0] : null;
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    // Int64 列（evidence_count/first_seen_at/last_seen_at）LanceDB 返回 BigInt，
+    // 不转 Number 会在 upsert 里 "BigInt + 1" 抛 Cannot mix BigInt and other types（2026-11-13 修）
+    return {
+      ...r,
+      evidence_count: Number(r.evidence_count ?? 1),
+      first_seen_at: Number(r.first_seen_at ?? 0),
+      last_seen_at: Number(r.last_seen_at ?? 0),
+    };
   }
 }
