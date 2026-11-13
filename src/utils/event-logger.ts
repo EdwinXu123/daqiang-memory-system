@@ -55,7 +55,8 @@ export type DreamEvent =
   | "consolidate_score"
   | "consolidate_end"
   | "l2_add"
-  | "l2_skip";
+  | "l2_skip"
+  | "zero_output";
 
 export interface DreamEventRecord {
   timestamp: string;
@@ -204,6 +205,17 @@ export class DreamEventLogger {
       fragments: count,
       detail: ok ? "completed OK" : "FAILED",
       error,
+    });
+  }
+
+  /** 零产出守卫：一批非空碎片经重试仍整理出 0 条记忆，打点便于排查，同时该批已被 park 为 is_failed */
+  zeroOutput(batch: number, fragments: number, detail: string): void {
+    this.log({
+      timestamp: cstISO(),
+      event: "zero_output",
+      batch,
+      fragments,
+      detail,
     });
   }
 

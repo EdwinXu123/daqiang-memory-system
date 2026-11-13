@@ -174,8 +174,26 @@ export class DreamingService {
     const prompt = DREAM_PROMPTS.summarize
       .replace("{fragments}", fragmentTexts.join("\n---\n"));
 
-    const response = await this.llmComplete(prompt, "summarize");
-    const entries = this.parseMemoryEntries(response, fragments.map(f => f.id));
+    let entries = this.parseMemoryEntries(
+      await this.llmComplete(prompt, "summarize"),
+      fragments.map(f => f.id)
+    );
+
+    // 容错重试（2026-11-13）：非空碎片却 0 条产出 = JSON 崩了或模型没按格式来。
+    // 追加"严格 JSON"提醒重问，最多 2 次；仍 0 条则由 dreamloop 的零产出守卫 park 住。
+    const MAX_SUMMARIZE_RETRIES = 2;
+    for (let attempt = 1; attempt <= MAX_SUMMARIZE_RETRIES && entries.length === 0; attempt++) {
+      console.warn(`[DreamingService] summarize 产出 0 条（${fragments.length} 碎片），重试 ${attempt}/${MAX_SUMMARIZE_RETRIES}`);
+      const reinforcedPrompt = prompt +
+        '\n\n【重要】上一次的输出无法解析为合法 JSON。这次必须只输出一个合法 JSON 对象 ' +
+        '{"entries":[{"content":"...","tags":["..."]},...]}，不要输出裸数组、不要有多余文字、不要漏掉引号或括号。';
+      const retryResponse = await this.llmComplete(reinforcedPrompt, `summarize_retry${attempt}`);
+      const retryEntries = this.parseMemoryEntries(retryResponse, fragments.map(f => f.id));
+      if (retryEntries.length > 0) {
+        entries = retryEntries;
+        this.eventLogger?.consolidateStep("summarize_repaired", 0, `retry${attempt} recovered ${retryEntries.length} entries`);
+      }
+    }
 
     const newContents = entries.map(e => e.content);
     let embeddings: number[][] = [];
@@ -527,7 +545,20 @@ export class DreamingService {
       return this.filterValidEntries(entries);
     }
 
-    // JSON 解析失败，尝试用正则提取
+    // 严格 JSON 解析失败 → 容错抢救：坏 JSON 里完好的条目逐个捞回
+    // （2026-11-13：4B 偶发括号错位，旧正则兜底捞不回来 → 整批 0 条静默丢失）
+    const salvaged = this.salvageMemoryEntries(text);
+    if (salvaged.length > 0) {
+      const withSources = salvaged.map((e, i) => ({
+        ...e,
+        sourceIds: e.sourceIds && e.sourceIds.length > 0
+          ? e.sourceIds
+          : (sourceIds.length > i ? [sourceIds[i]] : []),
+      }));
+      return this.filterValidEntries(withSources);
+    }
+
+    // 抢救也捞不到，再走正则提取
     return this.parseMemoryEntriesFallback(text, sourceIds);
   }
 
@@ -560,6 +591,90 @@ export class DreamingService {
 
     // 如果还是没匹配到，不存 raw text（会导致 LLM 残渣进入记忆）
     return this.filterValidEntries(entries);
+  }
+
+  /**
+   * 从文本中提取所有顶层配平的 {...} 块（感知字符串与转义）
+   * 用于 JSON 容错：外层结构坏了也没关系，逐块把完好的对象捞回来
+   */
+  private extractBalancedBlocks(text: string): string[] {
+    const blocks: string[] = [];
+    let depth = 0;
+    let start = -1;
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inString) {
+        if (escaped) { escaped = false; continue; }
+        if (ch === "\\") { escaped = true; continue; }
+        if (ch === '"') { inString = false; }
+        continue;
+      }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === "{") {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (ch === "}") {
+        if (depth > 0) {
+          depth--;
+          if (depth === 0 && start >= 0) {
+            blocks.push(text.substring(start, i + 1));
+            start = -1;
+          }
+        }
+      }
+    }
+    return blocks;
+  }
+
+  /**
+   * JSON 容错抢救（2026-11-13）：
+   * 4B 模型偶发输出括号错位/漏引号的坏 JSON（严格 JSON.parse 直接挂掉，
+   * 旧正则兜底对 JSON 结构无效 → 整批 0 条，碎片却被标记已处理 = 静默丢数据）。
+   * 策略：把配平的 {...} 块逐个 JSON.parse，是记忆条目就收下来；
+   * 块本身坏了就递归进它的内部继续捞完好的子条目。
+   */
+  private salvageMemoryEntries(text: string): MemoryEntry[] {
+    const collected: MemoryEntry[] = [];
+    const seen = new Set<string>();
+
+    const pushSalvaged = (e: any): void => {
+      if (!e || typeof e.content !== "string" || !e.content.trim()) return;
+      const key = e.content.trim();
+      if (seen.has(key)) return;
+      seen.add(key);
+      collected.push({
+        content: e.content,
+        tags: Array.isArray(e.tags) ? e.tags.filter((t: unknown) => typeof t === "string") : [],
+        sourceIds: Array.isArray(e.sourceIds) ? e.sourceIds.filter((s: unknown) => typeof s === "string") : [],
+      });
+    };
+
+    const collectFrom = (block: string): void => {
+      let obj: any;
+      try {
+        obj = JSON.parse(block);
+      } catch {
+        // 这个块自身坏：递归进内部找完好的子条目（严格变短，保证终止）
+        for (const sub of this.extractBalancedBlocks(block.slice(1, -1))) {
+          collectFrom(sub);
+        }
+        return;
+      }
+      if (obj && typeof obj === "object") {
+        if (Array.isArray(obj.entries)) {
+          for (const e of obj.entries) pushSalvaged(e);
+        } else {
+          pushSalvaged(obj);
+        }
+      }
+    };
+
+    for (const block of this.extractBalancedBlocks(text)) {
+      collectFrom(block);
+    }
+    return collected;
   }
 
   /**

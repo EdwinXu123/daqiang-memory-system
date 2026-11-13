@@ -248,6 +248,20 @@ export class DreamLoop {
         const memories = await this.memoryStore.getAll();
         const consolidated = await this.dreamingService.consolidate(fragments, memories);
 
+        // 零产出守卫（2026-11-13）：非空碎片经 summarize 重试仍 0 条 → 不标记已处理、不推进
+        // checkpoint，整批 park 为 is_failed（碎片留在 L4 可恢复，不进后续流水线防死循环），
+        // 打 zero_output 事件留痕。旧行为是照标 markDreamed → 静默丢一整夜。
+        if (consolidated.length === 0) {
+          console.warn(`[DreamLoop] 第 ${batchCount} 批 ${fragments.length} 条碎片产出 0 条记忆（重试后仍为空），park 为 is_failed，不推进 cursor`);
+          this.eventLogger.zeroOutput(batchCount, fragments.length, `zero memories after retries, batch marked is_failed`);
+          await this.fragmentStore.markFailed(fragments.map(f => f.id));
+          this.eventLogger.batchEnd(batchCount, 0, fragments.length);
+          totalProcessed += fragments.length;
+          await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
+          continue; // 不 markDreamed、不推进 checkpoint；已 park 为 is_failed，不会自动重跑（防死循环），
+                   // 需人工 resetDreamTags(ids) 恢复后再进流水线；同批后续碎片不受影响
+        }
+
         const existingMemoryIds = new Set(memories.map(m => m.id));
         const newMemoryIds = new Set(
           consolidated
