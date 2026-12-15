@@ -155,28 +155,10 @@ export class MemoryMDStore {
         });
       }
       
-      // 被挤出 L1 的旧记忆 → 写入 L3（永久归档）
-      if (this.archiveStore) {
-        for (const [oldId, oldHot] of oldCache) {
-          if (idSet.has(oldId)) continue;  // 还在 L1 里，不归档
-          // 从全量 L2 找原数据
-          const original = sortedByScore.find(m => m.id === oldId);
-          if (!original) continue;
-          try {
-            await this.archiveStore.add({
-              id: original.id,
-              content: original.content,
-              embedding: original.embedding || new Array(1024).fill(0),
-              score: original.score || 5,
-              reason: "从 L1 缓存被挤出",
-              originalScore: original.score || 5
-            });
-            console.log(`[MemoryMD] 挤出归入 L3: ${oldId}`);
-          } catch (e) {
-            console.error(`[MemoryMD] 归档失败: ${oldId}`, e);
-          }
-        }
-      }
+      // 注意：被挤出 L1 的记忆不需要归档。
+      // L1 只是热缓存窗口，原件仍在 L2 且照常可检索；以前这里会往 L3 复制副本，
+      // 结果 L3 堆了 500 多条影子，检索时和 L2 重复命中、回捞时空转。
+      // L3 只应由真正的降级（容量治理）和失效归档写入。
       
       console.log(`[MemoryMD] Synced ${this.cache.size} memories from Layer 2 (最近24h新记忆${recentNew.length}条，选中${idSet.size}条)`);
       
