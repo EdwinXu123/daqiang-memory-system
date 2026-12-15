@@ -1,8 +1,9 @@
 /**
  * 混合检索 - Layer 1 + Layer 2 + Layer 3 统一检索
  *
- * Layer 2、Layer 3、Layer 4 的关键词检索使用 LanceDB 原生 FTS（不走全量加载到内存）
  * Layer 1 保留 JS BM25（最多 100 条，读文件即可）
+ * Layer 2 的关键词检索也用 JS BM25（中文 bigram）：LanceDB 默认分词器不切中文，
+ * 原生 FTS 对中文召回率实测只有 0-6%。Layer 3/4 仍用 LanceDB 原生 FTS。
  */
 
 import crypto from 'crypto';
@@ -11,7 +12,7 @@ import { MemoryMDStore } from "../data/memory-md";
 import { BM25Retriever } from "./bm25";
 import { Memory } from "../data/memory";
 import { QueryRewriter } from "./query-rewriter";
-import { parseEmbedding, parseTags, parseSourceFragments } from "../data/db-utils";
+import { parseEmbedding, parseTags, parseSourceFragments, escapeString } from "../data/db-utils";
 
 export interface RetrievalOptions {
   vectorWeight?: number;    // 向量检索权重
@@ -54,8 +55,17 @@ const DEFAULT_OPTIONS: RetrievalOptions = {
 export class HybridRetrieval {
   private bm25Layer1: BM25Retriever | null = null;
   private queryRewriter: QueryRewriter;
+  private bm25Config?: any;
   /** 最近一次检索实际使用的查询向量（上层重排复用它，一次检索只 embed 一次） */
   private lastQueryEmbedding: number[] = [];
+
+  // L2 关键词索引缓存。
+  // 为什么不用 LanceDB 原生 FTS：默认分词器不切中文，整段中文变成一个 token，
+  // 实测「网关」库里有 82 行、FTS 召回 0 条（多数词召回率 0-6%）。
+  // 改用与 L1 相同的中文 bigram BM25，缓存 60 秒。
+  private layer2Bm25: BM25Retriever | null = null;
+  private layer2Bm25At = 0;
+  private readonly LAYER2_CACHE_TTL_MS = 60000;
 
   // L1 缓存
   private layer1Cache: {
@@ -83,6 +93,7 @@ export class HybridRetrieval {
     if (bm25Config !== undefined) {
       this.bm25Layer1 = new BM25Retriever(bm25Config);
     }
+    this.bm25Config = bm25Config;
     this.queryRewriter = new QueryRewriter();
   }
 
@@ -286,7 +297,7 @@ export class HybridRetrieval {
 
     // === Layer 2 FTS 检索（LanceDB 原生，不走全量加载） ===
     if (opts.useBM25) {
-      const layer2Fts = await this.ftsSearchLayer2(query, opts.limit! * 2);
+      const layer2Fts = await this.keywordSearchLayer2(query, opts.limit! * 2);
 
       // FTS 结果也按类型过滤
       const filteredFts = opts.target_type && opts.target_type !== 'all'
@@ -358,52 +369,76 @@ export class HybridRetrieval {
   }
 
   /**
-   * Layer 2 FTS 检索（LanceDB 原生，不走全量加载到内存）
+   * Layer 2 关键词检索（进程内 BM25，中文 bigram 分词）
+   *
+   * 不用 LanceDB 原生 FTS：它的默认分词器不切中文，整段中文变成一个 token，
+   * 实测「网关」库里有 82 行、FTS 召回 0 条（多数词召回率 0-6%）。
    */
-  private async ftsSearchLayer2(query: string, limit: number): Promise<Array<Memory & { bm25Score: number }>> {
+  private async keywordSearchLayer2(query: string, limit: number): Promise<Array<Memory & { bm25Score: number }>> {
     if (!query.trim()) {
       return [];
     }
 
     try {
-      // getMemoryTable 返回的是已建 FTS 索引的 LanceDB Table
-      const table = await this.memoryStore.getTable();
-      const raw = await (table as any).search(query, 'fts', ['content']).limit(limit).toArray();
-
-      if (!raw || raw.length === 0) {
+      const bm25 = await this.getLayer2Bm25();
+      const hits = bm25.search(query, limit);
+      if (hits.length === 0) {
         return [];
       }
 
-      // LanceDB FTS 的 _score 字段包含 BM25 分数
-      // 原生行是 Arrow 结构（embedding 是 FixedSizeList、tags/sourceFragments 是 List），
-      // 直接用会让下游 cosine/标签匹配全失效，必须走统一的 parse 工具。
-      return raw
-        .filter((r: any) => !Number(r.invalidAt ?? 0))
-        .map((r: any) => ({
-        id: r.id,
-        content: r.content,
-        embedding: parseEmbedding(r.embedding),
-        score: r.score || 5,
-        tags: parseTags(r.tags),
-        createdAt: Number(r.createdAt) || Date.now(),
-        updatedAt: Number(r.updatedAt) || Date.now(),
-        sourceFragments: parseSourceFragments(r.sourceFragments),
-        bm25Score: this.normalizeFtsScore(r._score)
-      }));
+      // 归一化：以本次最高分为 1，保留相对大小
+      const maxScore = hits[0].score || 1;
+
+      // 只回表取命中的这几行（不要把整个 L2 连 embedding 拉进内存）
+      const idList = hits.map(h => `'${escapeString(h.id)}'`).join(",");
+      const table = await this.memoryStore.getTable();
+      const rows = await table.query().where(`id IN (${idList})`).toArray();
+      const byId = new Map<string, any>(rows.map((r: any) => [r.id, r]));
+
+      return hits.flatMap(h => {
+        const r = byId.get(h.id);
+        if (!r) return [];
+        if (Number(r.invalidAt ?? 0)) return []; // 失效记忆不召回
+        return [{
+          id: r.id,
+          content: r.content,
+          embedding: parseEmbedding(r.embedding),
+          score: r.score || 5,
+          tags: parseTags(r.tags),
+          createdAt: Number(r.createdAt) || Date.now(),
+          updatedAt: Number(r.updatedAt) || Date.now(),
+          sourceFragments: parseSourceFragments(r.sourceFragments),
+          type: r.type ?? "memory",
+          bm25Score: maxScore > 0 ? h.score / maxScore : 0
+        } as Memory & { bm25Score: number }];
+      });
     } catch (error) {
-      console.warn(`[HybridRetrieval] Layer 2 FTS failed: ${(error as Error).message}`);
+      console.warn(`[HybridRetrieval] Layer 2 keyword search failed: ${(error as Error).message}`);
       return [];
     }
   }
 
   /**
-   * 归一化 LanceDB FTS 分值到 0-1 之间
-   * FTS BM25 原始分值的范围不定，用 sigmoid 类归一化
+   * L2 的 BM25 索引（缓存 60 秒）。
+   * 只索引 id + content，避免把 1024 维 embedding 全量拉进内存。
    */
-  private normalizeFtsScore(rawScore: number): number {
-    if (!rawScore || rawScore <= 0) return 0;
-    // sigmoid(score/5) 将任意正数映射到 0.5-1.0 之间
-    return 1 / (1 + Math.exp(-rawScore / 5));
+  private async getLayer2Bm25(): Promise<BM25Retriever> {
+    const now = Date.now();
+    if (this.layer2Bm25 && now - this.layer2Bm25At < this.LAYER2_CACHE_TTL_MS) {
+      return this.layer2Bm25;
+    }
+
+    const table = await this.memoryStore.getTable();
+    const rows = await table.query().select(["id", "content"]).toArray();
+
+    const bm25 = new BM25Retriever(this.bm25Config ?? {});
+    for (const r of rows) {
+      bm25.addDocument(String(r.id), String(r.content ?? ""));
+    }
+
+    this.layer2Bm25 = bm25;
+    this.layer2Bm25At = now;
+    return bm25;
   }
 
   /**
