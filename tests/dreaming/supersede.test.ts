@@ -25,7 +25,7 @@ describe("resolveSuperseded", () => {
   it("LLM 判定 superseded 时返回旧记忆 id", async () => {
     const llm = {
       complete: jest.fn().mockResolvedValue(JSON.stringify({
-        pairs: [{ index: 0, verdict: "superseded", reason: "地址变了" }],
+        pairs: [{ index: 0, verdict: "superseded", attribute: "公司地址", old_value: "北京", new_value: "深圳", reason: "搬家了" }],
       })),
     };
     const svc = new DreamingService(llm as any);
@@ -34,7 +34,7 @@ describe("resolveSuperseded", () => {
     const newMem = mem({ id: "new-1", content: "公司搬到深圳了", embedding: vec(1) });
 
     const out = await svc.resolveSuperseded([newMem], [oldMem]);
-    expect(out).toEqual([{ id: "old-1", reason: "地址变了" }]);
+    expect(out).toEqual([{ id: "old-1", reason: "公司地址: 北京 → 深圳（搬家了）" }]);
     expect(llm.complete).toHaveBeenCalledTimes(1);
   });
 
@@ -104,7 +104,7 @@ describe("resolveSuperseded", () => {
     // Float32Array 与 number[] 混用
     const llm2 = {
       complete: jest.fn().mockResolvedValue(JSON.stringify({
-        pairs: [{ index: 0, verdict: "superseded" }],
+        pairs: [{ index: 0, verdict: "superseded", attribute: "说法", old_value: "旧", new_value: "新" }],
       })),
     };
     const svc2 = new DreamingService(llm2 as any);
@@ -112,5 +112,34 @@ describe("resolveSuperseded", () => {
     const newArr = mem({ id: "new-arr", content: "新", embedding: vec(1) });
     const out = await svc2.resolveSuperseded([newArr], [oldF32]);
     expect(out.map(o => o.id)).toEqual(["old-f32"]);
+  });
+
+  it("superseded 但没写清属性/新旧值 → 不标失效", async () => {
+    const llm = {
+      complete: jest.fn().mockResolvedValue(JSON.stringify({
+        pairs: [
+          { index: 0, verdict: "superseded", reason: "感觉不对" },
+          { index: 1, verdict: "superseded", attribute: "地址", old_value: "北京" }, // 缺 new_value
+        ],
+      })),
+    };
+    const svc = new DreamingService(llm as any);
+    const old1 = mem({ id: "old-1", content: "A", embedding: vec(1) });
+    const old2 = mem({ id: "old-2", content: "B", embedding: vec(2) });
+    const new1 = mem({ id: "new-1", content: "A2", embedding: vec(1) });
+    const new2 = mem({ id: "new-2", content: "B2", embedding: vec(2) });
+    expect(await svc.resolveSuperseded([new1, new2], [old1, old2])).toEqual([]);
+  });
+
+  it("单轮最多失效 maxInvalidations 条", async () => {
+    const pairs = Array.from({ length: 8 }, (_, i) => ({
+      index: i, verdict: "superseded", attribute: "状态", old_value: "旧", new_value: "新",
+    }));
+    const llm = { complete: jest.fn().mockResolvedValue(JSON.stringify({ pairs })) };
+    const svc = new DreamingService(llm as any);
+    const olds = Array.from({ length: 8 }, (_, i) => mem({ id: `old-${i}`, content: `O${i}`, embedding: vec(i + 1) }));
+    const news = Array.from({ length: 8 }, (_, i) => mem({ id: `new-${i}`, content: `N${i}`, embedding: vec(i + 1) }));
+    const out = await svc.resolveSuperseded(news, olds);
+    expect(out.length).toBe(5); // 默认上限
   });
 });

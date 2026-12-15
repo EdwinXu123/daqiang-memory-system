@@ -465,7 +465,7 @@ export class DreamingService {
   async resolveSuperseded(
     newMemories: Memory[],
     existingMemories: Memory[],
-    options: { minSimilarity?: number; maxPairs?: number; minAgeMs?: number } = {}
+    options: { minSimilarity?: number; maxPairs?: number; minAgeMs?: number; maxInvalidations?: number } = {}
   ): Promise<{ id: string; reason: string }[]> {
     const minSim = options.minSimilarity ?? 0.85;
     const maxPairs = options.maxPairs ?? 30;
@@ -513,14 +513,28 @@ export class DreamingService {
     );
 
     const response = await this.llmComplete(prompt, "supersede");
-    const parsed = this.parseJson<{ pairs: { index: number; verdict: string; reason?: string }[] }>(response);
+    const parsed = this.parseJson<{
+      pairs: { index: number; verdict: string; attribute?: string; old_value?: string; new_value?: string; reason?: string }[]
+    }>(response);
     if (!parsed?.pairs) return [];
 
+    // 护栏（本地小模型判定不稳，宁可少标不可错标）：
+    // - 必须给出被推翻的具体属性 + 新旧值，写不出来说明它自己也不确定
+    // - 单轮最多失效 maxInvalidations 条，异常批量误判时兜底
+    const maxInvalidations = options.maxInvalidations ?? 5;
     const out: { id: string; reason: string }[] = [];
+    const seenIds = new Set<string>();
     for (const p of parsed.pairs) {
       if (p.verdict !== "superseded") continue;
+      const attr = (p.attribute || "").trim();
+      const oldVal = (p.old_value || "").trim();
+      const newVal = (p.new_value || "").trim();
+      if (!attr || !oldVal || !newVal) continue;
       const pair = pairs[p.index];
-      if (pair) out.push({ id: pair.oldMem.id, reason: p.reason || "被新记忆取代" });
+      if (!pair || seenIds.has(pair.oldMem.id)) continue;
+      seenIds.add(pair.oldMem.id);
+      out.push({ id: pair.oldMem.id, reason: `${attr}: ${oldVal} → ${newVal}${p.reason ? `（${p.reason}）` : ""}` });
+      if (out.length >= maxInvalidations) break;
     }
     return out;
   }

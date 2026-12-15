@@ -194,11 +194,14 @@ JSON:`,
 - "conflict"：互相矛盾但分不清哪个对 → 都保留，不标失效
 
 判断标准：只有旧信息明确被推翻时才选 superseded；只是更详细、换个角度说，选 complement。
+必须写清楚**哪个属性被推翻**（attribute）和**新旧值**（old_value / new_value）：
+- 例：attribute="部署机器", old_value="公司 Windows PC", new_value="腾讯云东京 VPS"
+- 写不出具体属性的，不算 superseded，改选 complement
 
 返回 JSON（不要其他文字）:
 {
   "pairs": [
-    { "index": 0, "verdict": "superseded | complement | unrelated | conflict", "reason": "简短理由" }
+    { "index": 0, "verdict": "superseded | complement | unrelated | conflict", "attribute": "被推翻的属性", "old_value": "旧值", "new_value": "新值", "reason": "简短理由" }
   ]
 }
 
