@@ -27,7 +27,7 @@ export interface SignalBoostConfig {
 }
 
 export interface PruneOptions {
-  maxMemoryLines: number;     // MEMORY.md 最大行数
+  maxMemoryLines: number;     // MEMORY.md 最大行数（行数口径，与 MemoryMDStore 的 100 条上限不是一回事）
   // 冷启动参数
   coldStartMinScore: number;   // 冷启动晋升门槛（LLM 评分 ≥ 此值即可晋升，满分10）
   // 信号权重配置

@@ -368,6 +368,13 @@ export class MemorySystem {
   }
 
   /**
+   * 最近一次检索的 trace（ov search --trace 用）
+   */
+  getLastRetrievalTrace(): any {
+    return this.retrieval.getLastTrace();
+  }
+
+  /**
    * 检索记忆(混合检索 + MMR 重排序)
    *
    * @param query - 查询文本
@@ -916,29 +923,9 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
   }
 
   /**
-   * 运行时刷新做梦相关配置,支持 .env / memory-config.json 热更新
+   * 运行时刷新配置的入口已删除：该方法从未被调用。
+   * 需要热更新时重新创建 MemorySystem（或直接重启 gateway）。
    */
-  private refreshDreamingConfig(): void {
-    const latest = loadConfig();
-    const prev = this.config.dreaming;
-    const next = latest.dreaming;
-
-    this.config = {
-      ...this.config,
-      dreaming: next
-    };
-    this.dreamLoop.updateTriggerConfig({
-      scheduledMode: next.scheduledMode,
-      scheduledHour: next.scheduledHour
-    });
-
-    if (
-      prev.scheduledMode !== next.scheduledMode ||
-      prev.scheduledHour !== next.scheduledHour
-    ) {
-      console.log(`[MemorySystem] Dreaming 配置热更新: scheduledMode ${prev.scheduledMode}->${next.scheduledMode}, scheduledHour ${prev.scheduledHour}->${next.scheduledHour}`);
-    }
-  }
 
   private isDreamProcessRunning(): boolean {
     if (Date.now() < this.dreamSpawnGuardUntil) return true;

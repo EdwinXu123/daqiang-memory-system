@@ -4,7 +4,7 @@
  */
 
 const { createMemorySystem } = require('../dist/index');
-const { EmbeddingService } = require('../dist/embedding');
+const { printTrace } = require('../dist/retrieval/trace');
 
 async function main() {
   const args = process.argv.slice(2);
@@ -44,7 +44,8 @@ Memory System CLI
   let system;
   try {
     system = await createMemorySystem();
-    const embeddingService = new EmbeddingService(system.embedding);
+    // system.embedding 本身就是 EmbeddingService 实例，再 new 一次只是把实例当 options 传进去
+    const embeddingService = system.embedding;
 
     if (command === 'add') {
       const content = args[1];
@@ -78,8 +79,13 @@ Memory System CLI
         });
       }
       if (showTrace) {
-        console.log('\n📊 Trace 信息（如果可用）');
-        // TODO: 获取并打印 trace
+        const trace = system.getLastRetrievalTrace();
+        if (!trace) {
+          console.log('\n📊 Trace 信息：本次检索没有 trace');
+        } else {
+          console.log('');
+          printTrace(trace);
+        }
       }
     } else if (command === 'pin' || command === 'unpin') {
       const ids = args.slice(1).filter(a => !a.startsWith('--'));
@@ -183,6 +189,10 @@ Memory System CLI
 归档: ${stats.archiveCount}
 需要做梦: ${stats.shouldDream}
 `);
+    } else {
+      console.error(`未知命令: ${command}`);
+      console.error('运行 `ov help` 查看可用命令');
+      process.exitCode = 1;
     }
   } catch (error) {
     console.error('错误:', error.message);

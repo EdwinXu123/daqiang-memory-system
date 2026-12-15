@@ -847,25 +847,6 @@ export class DreamingService {
     // 失败时返回原样
     return memories;
   }
-
-  /**
-   * 从文本中解析评分
-   */
-  private parseScore(text: string): number {
-    // 尝试从 JSON 中提取
-    const parsed = this.parseJson<{score: number}>(text);
-    if (parsed?.score !== undefined) {
-      return Math.max(0, Math.min(10, parsed.score));
-    }
-
-    // 尝试从文本中匹配评分模式
-    const scoreMatch = text.match(/score["':\s]*(\d+)/i);
-    if (scoreMatch) {
-      return Math.max(0, Math.min(10, parseInt(scoreMatch[1], 10)));
-    }
-
-    return 5; // 默认中等分
-  }
 }
 
 /**

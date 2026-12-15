@@ -714,6 +714,9 @@ export class LanceDBClient {
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
     }
+
+    // 资源表也有 embedding 列，行数够了就建向量索引（不足 256 行会自动跳过）
+    await this.createVectorIndex(tableName, "embedding");
   }
 
   async getResourceTable(): Promise<Table> {
@@ -779,6 +782,9 @@ export class LanceDBClient {
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
     }
+
+    // 技能表同样有 embedding 列，行数够了就建向量索引（不足 256 行会自动跳过）
+    await this.createVectorIndex(tableName, "embedding");
   }
 
   async getSkillTable(): Promise<Table> {

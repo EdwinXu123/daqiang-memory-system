@@ -12,6 +12,7 @@
  */
 
 import type { LanceDBClient } from "./lancedb";
+import { isTableNotFound } from "./lancedb";
 import { escapeString } from "./db-utils";
 
 // ---- 类型定义 ----
@@ -139,9 +140,11 @@ export class ProfileStore {
    */
   async init(): Promise<void> {
    try {
-     const table = await this.db.openTable("profiles");
+     await this.db.openTable("profiles");
      console.log("[ProfileStore] profiles table already exists (opened)");
-   } catch {
+   } catch (error) {
+     // 只有「表不存在」才建表；连接损坏/权限错误必须原样抛出，不能吞成「重建一张空表」
+     if (!isTableNotFound(error)) throw error;
      // 表不存在，用 makeArrowTable 创建
      const conn = await this.db["conn"];
      if (!conn) throw new Error("LanceDB not connected");

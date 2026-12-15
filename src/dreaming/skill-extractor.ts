@@ -7,8 +7,9 @@
  * 3. 产出到 memory-system/skills/ 目录
  *
  * 触发时机：
- * - DreamLoop 整合后，对新产生的高评分记忆进行技能提炼
- * - 手动触发：对已有记忆库做批量扫描
+ * - 目前未接入任何自动流程：它是可被调用的库，不会在 DreamLoop 里自动写文件
+ *   （自动生成 SKILL.md 属于有副作用的产出，需要显式调用）
+ * - 手动使用：传入 LLMClient 后调用 extractFromMemories / scanAndExtract(dryRun)
  */
 
 import { Memory } from "../data/memory";

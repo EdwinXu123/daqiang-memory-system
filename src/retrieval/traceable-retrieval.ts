@@ -18,6 +18,8 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
   private intentAnalyzer?: IntentAnalyzer;
   private enableTrace: boolean;
   private printTrace: boolean;
+  /** 最近一次检索的 trace（ov search --trace 用） */
+  private lastTrace: RetrievalTrace | null = null;
 
   constructor(
     memoryStore: import("../data/memory-store").MemoryStore,
@@ -95,6 +97,7 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
       });
 
       const traceResult = trace.finish(results.length);
+      this.lastTrace = traceResult;
       
       if (opts.printTrace) {
         printTrace(traceResult);
@@ -119,6 +122,6 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
    * 获取上次检索的 trace
    */
   getLastTrace(): RetrievalTrace | null {
-    return null; // TODO: 实现 trace 缓存
+    return this.lastTrace;
   }
 }
