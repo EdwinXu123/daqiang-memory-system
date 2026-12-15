@@ -23,6 +23,9 @@ Memory System CLI
   pin <id> [id...]           钉住记忆（永久保留，不参与降级/清理）
   unpin <id> [id...]         取消钉住
   pinned                     列出已钉住的记忆
+  invalidate <id> [id...]    标记为失效（被新事实取代，检索不再召回）
+  validate <id> [id...]      恢复有效
+  invalidated                列出已失效的记忆
   stats                      显示统计
   help                       显示帮助
 
@@ -95,6 +98,29 @@ Memory System CLI
         list.forEach((m, i) => {
           console.log(`[${i + 1}] ${m.id}  score=${m.score}`);
           console.log(`    ${m.content.substring(0, 80)}`);
+        });
+      }
+    } else if (command === 'invalidate' || command === 'validate') {
+      const ids = args.slice(1).filter(a => !a.startsWith('--'));
+      if (ids.length === 0) {
+        console.error(`错误: 请提供记忆 ID（ov ${command} <id>）`);
+        process.exit(1);
+      }
+      const invalid = command === 'invalidate';
+      for (const id of ids) {
+        await system.memories.markInvalid(id, invalid ? Date.now() : null);
+        console.log(`${invalid ? '🚫 已标失效' : '已恢复有效'}: ${id}`);
+      }
+      await system.memories.syncToLayer1();
+    } else if (command === 'invalidated') {
+      const list = await system.memories.listInvalid();
+      if (list.length === 0) {
+        console.log('没有失效的记忆');
+      } else {
+        console.log(`共 ${list.length} 条失效记忆（只留作溯源，检索不再召回）：\n`);
+        list.forEach((m, i) => {
+          const when = m.invalidAt ? new Date(m.invalidAt).toISOString().slice(0, 10) : '?';
+          console.log(`[${i + 1}] ${m.id}  ${when}  ${m.content.substring(0, 70)}`);
         });
       }
     } else if (command === 'stats') {

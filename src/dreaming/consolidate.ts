@@ -457,6 +457,66 @@ export class DreamingService {
   }
 
   /**
+   * 新旧时效检查：把新记忆和 L2 里最相近的旧记忆配对，让 LLM 判断旧的是否已被取代。
+   *
+   * 返回需要标为失效的旧记忆 id（调用方负责写 invalidAt）。
+   * 只处理「旧说法被推翻」；补充、矛盾一律保留，避免误杀。
+   */
+  async resolveSuperseded(
+    newMemories: Memory[],
+    existingMemories: Memory[],
+    options: { minSimilarity?: number; maxPairs?: number } = {}
+  ): Promise<{ id: string; reason: string }[]> {
+    const minSim = options.minSimilarity ?? 0.80;
+    const maxPairs = options.maxPairs ?? 30;
+
+    const candidates = existingMemories.filter(
+      m => !m.isPermanent && !m.invalidAt && m.embedding && m.embedding.length > 0
+    );
+    if (candidates.length === 0 || newMemories.length === 0) return [];
+
+    const newIds = new Set(newMemories.map(m => m.id));
+    const pairs: { newMem: Memory; oldMem: Memory }[] = [];
+    const usedOld = new Set<string>();
+
+    for (const nm of newMemories) {
+      if (pairs.length >= maxPairs) break;
+      if (!nm.embedding || nm.embedding.length === 0) continue;
+      let best: Memory | null = null;
+      let bestSim = -1;
+      for (const om of candidates) {
+        if (usedOld.has(om.id)) continue;
+        const s = cosineArrayLike(nm.embedding, om.embedding!);
+        if (s > bestSim) { bestSim = s; best = om; }
+      }
+      // 同 id 说明这条旧记忆被就地更新了，不需要失效
+      if (best && bestSim >= minSim && !newIds.has(best.id)) {
+        usedOld.add(best.id);
+        pairs.push({ newMem: nm, oldMem: best });
+      }
+    }
+
+    if (pairs.length === 0) return [];
+
+    const prompt = DREAM_PROMPTS.supersede.replace(
+      "{pairs}",
+      pairs.map((p, i) => `[${i}]\n新: ${p.newMem.content}\n旧: ${p.oldMem.content}`).join("\n\n")
+    );
+
+    const response = await this.llmComplete(prompt, "supersede");
+    const parsed = this.parseJson<{ pairs: { index: number; verdict: string; reason?: string }[] }>(response);
+    if (!parsed?.pairs) return [];
+
+    const out: { id: string; reason: string }[] = [];
+    for (const p of parsed.pairs) {
+      if (p.verdict !== "superseded") continue;
+      const pair = pairs[p.index];
+      if (pair) out.push({ id: pair.oldMem.id, reason: p.reason || "被新记忆取代" });
+    }
+    return out;
+  }
+
+  /**
    * 为记忆评分（一次性批量评分，不再逐条调用）
    */
   private async scoreMemories(memories: Memory[]): Promise<Memory[]> {
@@ -771,4 +831,21 @@ export class DreamingService {
 
     return 5; // 默认中等分
   }
+}
+
+/**
+ * 余弦相似度：兼容 Float32Array（LanceDB 读回来的 embedding 实际是 Float32Array，
+ * 只认 number[] 会静默算出错误结果）。
+ */
+function cosineArrayLike(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const n = Math.min(a.length, b.length);
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i], y = b[i];
+    dot += x * y;
+    na += x * x;
+    nb += y * y;
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }

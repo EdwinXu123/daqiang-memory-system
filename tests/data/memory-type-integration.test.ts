@@ -41,6 +41,9 @@ describe('Memory type field - Integration', () => {
     expect(memory).not.toBeNull();
     expect(memory!.type).toBe('memory');
     expect(memory!.content).toBe('User prefers Python');
+    // 时间有效期：新写入的记忆默认有效，validAt 有值
+    expect(memory!.invalidAt).toBe(0);
+    expect(memory!.validAt).toBeGreaterThan(0);
   });
 
   it('should add memory with type=resource', async () => {

@@ -295,6 +295,20 @@ export class DreamLoop {
           newMemoryIds
         );
 
+        // 新旧时效检查（valid_at / invalid_at）：新事实取代旧说法时，把旧的标失效而不是两条并存。
+        // 只标不删：检索默认不再召回，留 7 天供溯源后由 Step 2.85 归档到 L3。
+        if (toKeep.length > 0 && memories.length > 0) {
+          try {
+            const superseded = await this.dreamingService.resolveSuperseded(toKeep, memories);
+            for (const s of superseded) {
+              await this.memoryStore.markInvalid(s.id);
+              console.log(`[DreamLoop] 旧记忆已失效: ${s.id}（${s.reason}）`);
+            }
+          } catch (e: any) {
+            console.warn(`[DreamLoop] 新旧时效检查失败（不影响本轮做梦）: ${e.message}`);
+          }
+        }
+
         // 查重（2026-10-24 改严）：原先只比 content.substring(0, 100) —— 长内容前 100 字不同就
         // 放行（漏判），前 100 字相同但后半段不同又会被误杀。现在归一化后比全文 + 子串近似。
         const existingNormContents = memories.map(m => normalizeForCompare(m.content));
@@ -462,6 +476,40 @@ export class DreamLoop {
       }
     } catch (e: any) {
       console.warn(`[DreamLoop] L2 容量治理失败（不影响本轮做梦）: ${e.message}`);
+    }
+
+    // Step 2.85: 失效记忆归档 —— 被新事实取代的旧记忆在 L2 留一段宽限期供溯源，然后搬去 L3
+    try {
+      const GRACE_DAYS = Math.max(0, parseInt(process.env.DREAM_INVALID_GRACE_DAYS || "7", 10));
+      const cutoff = Date.now() - GRACE_DAYS * 86400_000;
+      const invalid = await this.memoryStore.listInvalid();
+      let archived = 0;
+      for (const mem of invalid) {
+        if (!mem.invalidAt || mem.invalidAt > cutoff) continue;
+        if (mem.isPermanent) continue;
+        try {
+          if (this.archiveStore) {
+            await this.archiveStore.add({
+              id: mem.id,
+              content: mem.content,
+              embedding: mem.embedding || new Array(1024).fill(0),
+              score: mem.score,
+              originalScore: mem.score,
+              reason: "已失效：被新事实取代（valid_at/invalid_at）",
+              sourceFragments: mem.sourceFragments,
+            });
+          }
+          await this.memoryStore.delete(mem.id);
+          archived++;
+        } catch (e: any) {
+          console.warn(`[DreamLoop] 失效记忆归档失败 ${mem.id}: ${e.message}`);
+        }
+      }
+      if (archived > 0) {
+        console.log(`[DreamLoop] 失效记忆归档：${archived} 条搬去 L3（宽限 ${GRACE_DAYS} 天）`);
+      }
+    } catch (e: any) {
+      console.warn(`[DreamLoop] 失效记忆归档失败（不影响本轮做梦）: ${e.message}`);
     }
 
     // Step 3: 事件提取 — 从所有已处理的碎片中提取 fact/decision/commitment/preference/question/foresight

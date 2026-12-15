@@ -85,8 +85,8 @@ export class MemoryMDStore {
     }
 
     try {
-      // 从 Layer 2 获取所有记忆
-      const memories = await this.memoryStore.getAll();
+      // 从 Layer 2 获取所有记忆（失效的排除：它们只是留给溯源，不该进热缓存）
+      const memories = (await this.memoryStore.getAll()).filter(m => !m.invalidAt);
       
       const now = Date.now();
       const dayAgo = now - 24 * 60 * 60 * 1000;

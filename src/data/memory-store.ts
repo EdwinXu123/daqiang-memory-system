@@ -143,6 +143,8 @@ export class MemoryStore {
       abstract: options.abstract || '',
       overview: options.overview || '',
       isPermanent: options.isPermanent ?? false,
+      validAt: options.validAt ?? Date.now(),
+      invalidAt: options.invalidAt ?? 0,
     };
 
     const table = await this.db.getMemoryTable();
@@ -158,9 +160,9 @@ export class MemoryStore {
     // 非空表，需要确保 schema 兼容
     const sampleRow = sample[0];
     if (!('type' in sampleRow)) {
-      // 旧 schema，需要迁移
-      console.log(`[MemoryStore] Migrating memory table to add type/abstract/overview fields`);
-      await this._migrateTable(table);
+      // initMemoryTable 负责加列迁移（addColumns，不重建表）；走到这里说明绕过了 init。
+      // 绝不能在这里重建表：旧实现「读全量→删表→建表→写回」会因为非空约束失败而丢数据。
+      console.warn('[MemoryStore] refined_memory schema 偏旧（缺 type 列），请重启服务以触发迁移');
     }
 
     // 添加数据（使用 makeArrowTable 确保类型正确）
@@ -185,55 +187,6 @@ export class MemoryStore {
     return id;
   }
 
-  /**
-   * 迁移旧表添加新字段
-   */
-  private async _migrateTable(table: any): Promise<void> {
-    const { connect } = require('@lancedb/lancedb');
-    const dbPath = this.db['config'].dbPath;
-
-    // 读取所有数据
-    const allData = await table.query().toArray();
-
-    // 删除旧表
-    await this.db.connection!.dropTable('refined_memory');
-
-    // 创建新表（带新字段）
-    const { makeArrowTable } = require('@lancedb/lancedb');
-    const dummyData = [{
-      id: 'init',
-      content: ' ',
-      embedding: new Array(1024).fill(0),
-      score: 0,
-      tags: ['x'],
-      createdAt: BigInt(0),
-      updatedAt: BigInt(0),
-      sourceFragments: ['x'],
-      type: '',
-      abstract: '',
-      overview: '',
-      isPermanent: false,
-    }];
-    const newTable = await this.db.connection!.createTable('refined_memory', dummyData);
-    await newTable.delete("id = 'init'");
-
-    // 迁移数据
-    if (allData.length > 0) {
-      const migratedData = allData.map((row: any) => ({
-        ...row,
-        type: row.type || '',
-        abstract: row.abstract || '',
-        overview: row.overview || '',
-        isPermanent: row.isPermanent ?? false,
-      }));
-      await newTable.add(migratedData);
-    }
-
-    // 更新缓存
-    this.db.tableCache.set('refined_memory', newTable);
-    console.log(`[MemoryStore] Migration completed: ${allData.length} records migrated`);
-  }
-
   async addBatch(memories: (AddMemoryOptions & { type?: 'memory' | 'resource' | 'skill' })[]): Promise<string[]> {
     const now = Date.now();
 
@@ -250,6 +203,8 @@ export class MemoryStore {
       abstract: options.abstract || undefined,
       overview: options.overview || undefined,
       isPermanent: options.isPermanent ?? false,
+      validAt: options.validAt ?? now,
+      invalidAt: options.invalidAt ?? 0,
     }));
 
     if (entries.length > 0) {
@@ -261,13 +216,20 @@ export class MemoryStore {
 
   /**
    * 向量检索 - 使用 LanceDB 原生 vectorSearch 索引，不再全量加载
+   *
+   * 默认排除已失效（invalidAt > 0）的记忆：它们是被新事实取代的旧说法，
+   * 还留在 L2 只为溯源/审计，不该再被召回。需要时传 includeInvalid。
    */
-  async search(queryEmbedding: number[], limit: number = 10): Promise<Memory[]> {
+  async search(queryEmbedding: number[], limit: number = 10, includeInvalid = false): Promise<Memory[]> {
     const table = await this.db.getMemoryTable();
-    
-    const results = await ((table as any)).vectorSearch(queryEmbedding).limit(limit).toArray();
-    
-    return this.parseMemories(results);
+
+    // 多取一些，过滤掉失效的再截断
+    const fetchLimit = includeInvalid ? limit : Math.max(limit * 3, limit + 20);
+    const results = await ((table as any)).vectorSearch(queryEmbedding).limit(fetchLimit).toArray();
+
+    const parsed = this.parseMemories(results);
+    const filtered = includeInvalid ? parsed : parsed.filter(m => !m.invalidAt);
+    return filtered.slice(0, limit);
   }
 
   async getAll(): Promise<Memory[]> {
@@ -321,6 +283,28 @@ export class MemoryStore {
   async listPermanent(): Promise<Memory[]> {
     const table = await this.db.getMemoryTable();
     const results = await (table as any).query().where("`isPermanent` = true").toArray();
+    return this.parseMemories(results);
+  }
+
+  /**
+   * 把一条记忆标成失效（被新事实取代）或恢复有效。
+   *
+   * 只更新标量字段，不碰 embedding / sourceFragments（LanceDB update 的硬限制）。
+   * 失效的记忆仍留在 L2 供溯源，检索默认不再召回，做梦时会被归档到 L3。
+   */
+  async markInvalid(id: string, invalidAt: number | null = Date.now()): Promise<void> {
+    const table = await this.db.getMemoryTable();
+    const safeId = this.escapeString(id);
+    await (table as any).update({
+      where: `id = '${safeId}'`,
+      values: { invalidAt: invalidAt ?? 0, updatedAt: Date.now() },
+    });
+  }
+
+  /** 列出已失效的记忆（供 CLI / 做梦归档用） */
+  async listInvalid(): Promise<Memory[]> {
+    const table = await this.db.getMemoryTable();
+    const results = await (table as any).query().where("`invalidAt` > 0").toArray();
     return this.parseMemories(results);
   }
 
@@ -382,6 +366,8 @@ export class MemoryStore {
       abstract: r.abstract || undefined,
       overview: r.overview || undefined,
       isPermanent: r.isPermanent ?? false,
+      validAt: Number(r.validAt ?? 0) || undefined,
+      invalidAt: Number(r.invalidAt ?? 0) || 0,
     }));
   }
 

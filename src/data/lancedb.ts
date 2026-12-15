@@ -123,6 +123,8 @@ export class LanceDBClient {
       new Field("abstract", new Utf8(), true), // L0: one-line summary (nullable)
       new Field("overview", new Utf8(), true), // L1: core overview (nullable)
       new Field("isPermanent", new Bool(), true), // 永久记忆：true 时不参与降级/清理（nullable 兼容旧数据）
+      new Field("validAt", new Int64(), true), // 事实生效时间（0/nullable 兼容旧数据）
+      new Field("invalidAt", new Int64(), true), // 事实失效时间：0 = 仍有效
     ]);
   }
 
@@ -264,6 +266,8 @@ export class LanceDBClient {
         abstract: "",
         overview: "",
         isPermanent: false,
+        validAt: BigInt(0),
+        invalidAt: BigInt(0),
       };
       const table = await this.conn!.createTable(
         tableName,
@@ -286,6 +290,8 @@ export class LanceDBClient {
     if (!has("abstract")) missingColumns.push({ name: "abstract", valueSql: "''" });
     if (!has("overview")) missingColumns.push({ name: "overview", valueSql: "''" });
     if (!has("isPermanent")) missingColumns.push({ name: "isPermanent", valueSql: "false" });
+    if (!has("validAt")) missingColumns.push({ name: "validAt", valueSql: "0" });
+    if (!has("invalidAt")) missingColumns.push({ name: "invalidAt", valueSql: "0" });
 
     if (missingColumns.length === 0) {
       this.tables.set(tableName, existingTable);

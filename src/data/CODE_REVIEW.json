@@ -1,0 +1,493 @@
+{
+  "module": "子系统层 (src/data/)",
+  "files": {
+    "memory.ts": {
+      "bugs": [
+        {
+          "line": 32,
+          "severity": "medium",
+          "description": "AddMemoryOptions 接口缺少 updatedAt 字段 — 当通过 MemoryStore.add() 新增记忆时，Memory 对象包含 updatedAt，但 AddMemoryOptions 没有暴露这个字段。虽然 add() 方法内部设置为 Date.now()，但调用方无法传入初始 updatedAt，这在已知记忆的最后更新时间需要保留时有语义丢失风险"
+        },
+        {
+          "line": 1,
+          "severity": "low",
+          "description": "Memory 接口注释说 '精选记忆类型定义 - Layer 2'，但此文件被 memory-store.ts（L2）和 memory-md.ts（L1）共同引用。注释与实际作用域有出入"
+        }
+      ],
+      "logicErrors": [],
+      "redundancies": [
+        {
+          "line": 47,
+          "severity": "low",
+          "description": "generateMemoryMarkdown 接受 maxLines 和 maxTokens 参数，但在 memory-store.ts 的 toMarkdown() 方法中调用了 this.memoryMDStore.toMarkdown() 而不是 generateMemoryMarkdown()。此函数当前未被 memory-store.ts 或 memory-md.ts 调用（memory-md.ts 有自己的 toMarkdown()）。可以确认：generateMemoryMarkdown 是死代码路径"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 47,
+          "description": "函数注释说 '生成 MEMORY.md 内容' 但实际文件名是 DREAM_MEMORY.md，与 memory-md.ts 的命名不一致"
+        },
+        {
+          "line": 128,
+          "description": "`truncateAtSemanticBoundary` 注释说 '在语义边界处截断文本'，但英文边界判断用 '.' 而非正则 `[.]`，导致 `some.txt` 这样带点的文本会被误判为句子结束。中文边界判断⸺句号、问号、感叹号⸺正确，英文句点缺少对缩写/版本号等场景的豁免"
+        }
+      ],
+      "simplifications": [
+        {
+          "line": 110,
+          "description": "双层 break 逻辑（行数限制和 token 限制各有一个 break）可以在循环前统一计算总 tokens/总行数来决定是否插入，但当前写法能工作，只是可读性略差"
+        }
+      ]
+    },
+    "lancedb.ts": {
+      "bugs": [
+        {
+          "line": 152,
+          "severity": "critical",
+          "description": "createFtsIndex 在 init() 末尾调用，但 getFragmentsTable()、getMemoryTable()、getArchiveTable() 这些 getter 方法每次都重新 openTable（通过 conn.openTable），而 createFtsIndex 使用的是 this.tables.get(tableName)（缓存中的 Table 引用）。这意味着如果某张表在 init 完成后被重新 open（比如通过 getter），缓存中的表引用可能不同步。但实际上更大的问题是：存在第 164-170 行 `createFtsIndex` 和 `getFragmentsTable()` 两种获取表的方式，`createFtsIndex` 用 `this.tables.get` 获取缓存表，而后续业务代码用 `this.conn.openTable()` 重新打开新表。FTS 索引是建在 LanceDB 表上的，索引在数据库层面持久化，所以业务上用不同的 Table 引用依然能命中索引，因此这实际上不是 bug。但代码设计上混用 `this.tables` 缓存表和 `this.conn.openTable()` 新连接是不一致的"
+        },
+        {
+          "line": 169,
+          "severity": "medium",
+          "description": "`Index.fts({})` — FTS Index API 的正确调用方式可能在 LanceDB 版本间有差异。根据 @lancedb/lancedb 的接口，`Index.fts()` 返回一个 FTS 索引配置对象。传递给 `createIndex(column, { config: ftsIndex })` 时，部分版本要求使用 `{ column: column, type: 'fts' }` 或 `table.createIndex(['content'], { type: 'fts' })`。当前写法仅在 `(table as any).createIndex` 的泛化调用下工作，如果 LanceDB 升级 API 可能沉默失败"
+        }
+      ],
+      "logicErrors": [
+        {
+          "line": 162,
+          "severity": "high",
+          "description": "createVectorIndex 和 createFtsIndex 的 try/catch 中，捕获错误后只 `console.log` 不重抛。如果向量索引或 FTS 索引创建失败（例如表结构不兼容、磁盘空间不足），后续检索操作将回退到全表扫描。错误被静默吞掉，调用方不知情。这可能导致生产中搜索性能骤降而无人察觉"
+        }
+      ],
+      "redundancies": [
+        {
+          "line": 1,
+          "severity": "low",
+          "description": "import { connect, Index } 和 import { makeArrowTable } 来自同一包，可以合并为一行 `import { connect, Index, makeArrowTable } from \"@lancedb/lancedb\";`"
+        },
+        {
+          "line": 18,
+          "severity": "low",
+          "description": "LanceDBConfig 接口仅被 LanceDBClient 构造函数使用，且 dbPath 字段至今未复用。可以考虑 inline 成 constructor 参数"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 165,
+          "description": "注释说 '必须建在 content 列上'，但 createFtsIndex 方法允许通过参数修改列名，注释与实际参数灵活性矛盾"
+        },
+        {
+          "line": 94,
+          "description": "注释说 '构建碎片表的显式 Arrow Schema'，但该 Schema 中缺少 fragment_signals 表 schema 的复用或提炼。initSignalsTable 中内联了 signalsSchema，与 buildFragmentsSchema 等模式不统一"
+        }
+      ],
+      "simplifications": [
+        {
+          "line": 136,
+          "description": "getFragmentsTable/getMemoryTable/getArchiveTable/getSignalsTable 四个 getter 每次都调用 conn.openTable()，可以改为从 this.tables 缓存中返回。当前设计导致每次业务调用都发起一次表打开操作，有性能损耗"
+        }
+      ]
+    },
+    "memory-store.ts": {
+      "bugs": [
+        {
+          "line": 123,
+          "severity": "high",
+          "description": "update() 方法中 `await table.update({ where: ..., values: memory })` 将整个 Memory 对象作为 values 传入。但 LanceDB 的 update API 要求 values 是扁平字段对象，而 memory 对象中的 embedding 是 number[]，LanceDB 需要 FixedSizeList 类型。如果 embedding 字段未被正确序列化，update 会失败或存入错误格式的数据。同样的问题也存在于 updateReferenceTime() 中，但那里只传了一个简单字段"
+        },
+        {
+          "line": 147,
+          "severity": "medium",
+          "description": "size() 方法直接委托给 count()，语义上正常，但 size() 是一个未导出的公共方法，没有被任何外部代码调用？确认是否有调用方"
+        }
+      ],
+      "logicErrors": [
+        {
+          "line": 76,
+          "severity": "medium",
+          "description": "add 和 addBatch 方法在插入数据前没有检查数据完整性：embedding 数组长度是否等于 768？如果传入的 embedding 长度不是 768，LanceDB 的 FixedSizeList(768) schema 会抛出类型错误。插入前应做长度断言或 padding/truncation"
+        },
+        {
+          "line": 107,
+          "severity": "medium",
+          "description": "getAll() 使用 `(table as any).query().where('true').toArray()` 没有 limit。当 L2 表数据量极大时（比如百万级），全表 `toArray()` 会导致 OOM。虽然取消了之前的 10000 截断有注释说明原因，但没有设置安全上限兜底"
+        },
+        {
+          "line": 25,
+          "severity": "low",
+          "description": "setMemoryMDStore 可被多次调用，后一次调用会覆盖前一次的引用。如果发生调用顺序错误（例如在 syncToLayer1 之后才 set），会导致 L1 永远不会被同步。没有防御性检查"
+        }
+      ],
+      "redundancies": [
+        {
+          "line": 47,
+          "severity": "low",
+          "description": "escapeString 方法在 memory-store.ts、archive.ts、fragments.ts、fragment-signals.ts 四个文件中各自实现了一遍。可以提取到公共工具函数"
+        },
+        {
+          "line": 39,
+          "severity": "low",
+          "description": "import { generateMemoryMarkdown } from \"./memory\" 从未被使用。memory-store.ts 的 toMarkdown() 委托给 this.memoryMDStore.toMarkdown()，没有用到 generateMemoryMarkdown"
+        },
+        {
+          "line": 147,
+          "severity": "low",
+          "description": "size() 方法是 count() 的别名，如果外部没有调用方应该删除"
+        },
+        {
+          "line": 146,
+          "severity": "low",
+          "description": "getTopByScore 和 getAboveScore 都依赖 getAll() 全表扫描再在内存中排序。随着数据量增大，这两个方法性能会急剧下降。但这是已知的设计决策，标记为潜在问题"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 72,
+          "description": "注释说 '向量检索 - 使用 LanceDB 原生 vectorSearch 索引' 准确，但在 search 方法中只取了 limit 个结果，没有 `_distance` 字段用于计算信度分数。memory-store.ts 的 search() 不返回分数，而 archive.ts 和 fragments.ts 的 search() 返回 vectorScore，存在不一致"
+        },
+        {
+          "line": 137,
+          "description": "getTable() 注释说 '混合检索中 FTS 搜索用'，但 MemoryStore 类中没有 FTS 搜索的实现，只有 vectorSearch。getTable 暴露了底层 Table 引用给外部做 FTS，但外部可能不知道要确保 FTS 索引已建好"
+        }
+      ],
+      "simplifications": [
+        {
+          "line": 47,
+          "description": "parseEmbedding、parseTags、parseSourceFragments 三个解析函数在 memory-store.ts、archive.ts、fragments.ts 中重复定义三次，应该提取共享"
+        }
+      ]
+    },
+    "archive.ts": {
+      "bugs": [
+        {
+          "line": 93,
+          "severity": "critical",
+          "description": "addBatch 方法中循环遍历 archives.map() 创建 entries，但 nextReviewAt 字段缺失！对比 add() 方法（第 67 行）设置了 nextReviewAt = now + 180天，而 addBatch() 没有设置 nextReviewAt 字段。ArchivedMemory 接口要求 nextReviewAt 是必填字段，entries 缺少此字段会导致插入数据不符合 schema"
+        },
+        {
+          "line": 93,
+          "severity": "high",
+          "description": "addBatch 方法中创建 entries 时，id 字段使用了 crypto.randomUUID()（生成新 ID），但 archive.ts 的 add 方法支持传入 id（复用原 ID 去重）。addBatch 不支持复用 ID，如果需要批量归档时保持原有 ID 去重的逻辑，addBatch 会生成新 ID 导致重复插入"
+        }
+      ],
+      "logicErrors": [
+        {
+          "line": 42,
+          "severity": "medium",
+          "description": "add 方法签名 `(options: AddArchiveOptions & { id?: string })` — 当 options.id 未传时使用 crypto.randomUUID()，但 params 解构时没有提供 id 默认值。TypeScript 层面没问题（options.id 是 string|undefined），但和 addBatch 的行为不一致（addBatch 总是生成新 ID）"
+        },
+        {
+          "line": 175,
+          "severity": "medium",
+          "description": "search() 方法中，计算 vectorScore 时 `1 - (index / (archives.length || 1))`，当 archives.length == 0 时用 1 做除数返回 0 分，正确。但当 archives 只返回 1 条时，该条分数为 0（1 - 0/1 = 1，实际是 1），注释描述有误。验证：index=0, length=1 → 1 - 0/1 = 1 ✓"
+        },
+        {
+          "line": 191,
+          "description": "parseArchives 方法中解构字段 `nextReviewAt` 被读取但从未在 return 对象中赋值！（对比 add() 中设置了 nextReviewAt）。观察代码第 152 行：return 对象中确实没有 `nextReviewAt: Number(r.nextReviewAt)`。这意味着从 DB 读取的归档记录永远缺少 nextReviewAt 字段，导致下一步审视审查会丢失。等等，让我重新检查第 148-162 行...确认：parseArchives 返回的对象确实没有 nextReviewAt！这是一个数据字段丢失 bug"
+        }
+      ],
+      "redundancies": [
+        {
+          "line": 93,
+          "severity": "low",
+          "description": "id 变量 'const id = crypto.randomUUID()' 在 map 中赋值但未被使用（map 返回的 entries 里已有 id）。移除后代码更清晰"
+        },
+        {
+          "line": 108,
+          "severity": "low",
+          "description": "cache 系统在 TTL 内返回缓存，但 add/delete/updateReferenceTime 都会清空缓存。如果多个异步操作并发，缓存清空可能导致竞态：一个操作正在读缓存，另一个操作清空了它。但竞态窗口很小，属低风险"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 74,
+          "description": "add 的注释说 '添加归档（从 Layer 2 降级）'，但实际上 add 可以被任何调用方使用，不限于 L2 降级。memory-md.ts 中 syncFromLayer2 也调用了 archiveStore.add()"
+        },
+        {
+          "line": 91,
+          "description": "addBatch 没有注释说明此方法不会设置 nextReviewAt，与 add() 行为不一致"
+        }
+      ],
+      "simplifications": [
+        {
+          "line": 135,
+          "description": "getAll 方法中的缓存检查逻辑可以提取为 tryGetCached() 方法，减少模板代码。该模式在 fragments.ts 中重复出现"
+        },
+        {
+          "line": 175,
+          "description": "search 方法中的混合检索分数合并逻辑（for 循环合并 + sort + slice）在 archive.ts 和 fragments.ts 的 searchHybrid 中重复实现。虽然前者用 FTS 合并，后者用 JS BM25 + FTS 合并，但融合逻辑高度相似"
+        }
+      ]
+    },
+    "fragments.ts": {
+      "bugs": [
+        {
+          "line": 141,
+          "severity": "critical",
+          "description": "markDreamed() 使用 `values: { tags: ['dreamed'] }` — 这是直接覆盖 tags 字段为 ['dreamed']，而不是在原有 tags 数组上追加。如果某个碎片原本有其他标签（如 'important', 'user'），这些标签会被全部清除。另一个方法 markFailed() 使用了正确的追加方式。预计这是一个设计缺陷：markDreamed 应该用追加而不是覆盖"
+        },
+        {
+          "line": 120,
+          "severity": "high",
+          "description": "getUndreamedCount() 中 `query().where('true').toArray()` 加载全表数据到内存再做 JS 过滤，当 raw_fragments 表增长到百万级时会 OOM。虽然注释说 '取消 10000 截断' 是基于业务考量，但全表拉取没有安全兜底"
+        },
+        {
+          "line": 127,
+          "severity": "medium",
+          "description": "getFailedCount() 中 SQL 过滤用双引号 `\"dream_failed\"` 而其他查询用单引号。虽然 LanceDB 的 SQL 方言可能都支持，但风格不一致可能在某些版本引发解析错误"
+        },
+        {
+          "line": 152,
+          "severity": "high",
+          "description": "markDreamed() 使用 `values: { tags: ['dreamed'] }` 整体覆盖 tags，而 markFailed() 使用追加方式。二者行为不一致。更关键的是：markDreamed 批量更新时对所有碎片设置相同的 tags ['dreamed']，完全丢失了原有标签"
+        }
+      ],
+      "logicErrors": [
+        {
+          "line": 37,
+          "severity": "medium",
+          "description": "BM25 索引在构造函数中实例化，但 add() 后没有更新 BM25 索引（bm25Synced 保持 false）。只有 searchByBM25 首次调用时会 syncBM25Index()。但如果在 sync 之后有新碎片添加，BM25 会缺数据直到下一次 sync。当 searchHybrid 被调用时，它使用 LanceDB FTS 而不是 BM25，所以 BM25 索引的延迟同步影响较小，但 searchByBM25 调用的结果会不完整"
+        },
+        {
+          "line": 183,
+          "description": "getAll() 缓存 TTL 为 10 秒。如果在这 10 秒内有外部进程直接修改了 LanceDB 表（比如另一个实例），缓存会返回脏数据。单实例下问题不大"
+        }
+      ],
+      "redundancies": [
+        {
+          "line": 181,
+          "severity": "low",
+          "description": "getRecent 方法标记 @deprecated 但未被删除。如果确实不再使用，应该移除"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 1,
+          "description": "文件头注释说 '原始碎片管理 - Layer 4'，但在 db schema 中表名是 `raw_fragments`，与文件名 'fragments.ts' 不完全对应。如果 future 有其他类型的碎片可能需重命名"
+        }
+      ],
+      "simplifications": [
+        {
+          "line": 119,
+          "description": "getUndreamedCount 和 getFailedCount 都用全表扫描+JS过滤，可以实现为 SQL COUNT 查询以避免全量加载。LanceDB 支持 `table.countRows()` 但可能不支持条件过滤。可以确认一下 `query().count()` 是否可用"
+        }
+      ]
+    },
+    "memory-md.ts": {
+      "bugs": [
+        {
+          "line": 126,
+          "severity": "critical",
+          "description": "syncFromLayer2() 方法中第 126 行 `const dayAgo = now - 24 * 60 * 60 * 1000;` 计算结果为 Date.now() - 86400000，值是正确的。但第二行查 bug：第 128 行 `sortedByScore` 是对 memories 的排序副本，但第 131 行 `recentNew = memories.filter(...)` 中对 createdAt 和 updatedAt 的判断：`(m.createdAt || m.updatedAt || 0)` — 当 createdAt 是 0 时回退到 updatedAt。如果两者都为 0（历史数据），回退值 0 小于 dayAgo（远小于），不会被纳入 '新记忆'。这可能导致所有 createdAt/updatedAt 为 0 的遗留数据永远不会被选入 L1 缓存"
+        },
+        {
+          "line": 160,
+          "severity": "high",
+          "description": "在 L2→L1 同步过程中，selected 记忆被转换为 HotMemory 格式，但 **embedding 字段被丢弃了**。如果 L1 缓存需要执行向量检索（目前 L1 不执行），这会成为问题。虽然当前设计 L1 只做文件缓存不用向量检索，但 remove 了 embedding 意味着一旦一个记忆被挤出 L1 再重新召回时，需要重新计算 embedding"
+        },
+        {
+          "line": 180,
+          "severity": "high",
+          "description": "被挤出 L1 的记忆写入 L3 归档时调用 `this.archiveStore.add({ id: original.id, ... })`，但 `original` 来自 `sortedByScore`，而 `sortedByScore` 的 Memory 对象中 `embedding` 字段存在。这里传入 `original.embedding || new Array(768).fill(0)` 是正确的。但 `score` 字段使用了 `original.score || 5`，如果 `original.score === 0`，会误用默认值 5。同类型的 `||` 回退在 L1 同步的选择逻辑中也普遍存在"
+        },
+        {
+          "line": 189,
+          "severity": "medium",
+          "description": "挤出归档使用了 `sortedByScore.find(m => m.id === oldId)` 但 `sortedByScore` 是 L2 全量数据的排序副本。如果 L2 中已经删除了该记忆（通过 delete 方法），`find` 会返回 undefined，归档不会发生。这既是设计（避免归档已删除的记忆）也是限制（L1 挤出的记忆如果在 L2 刚好被删了，就丢失了）"
+        }
+      ],
+      "logicErrors": [
+        {
+          "line": 154,
+          "severity": "medium",
+          "description": "创建 HotMemory 时，`createdAt` 使用了 `memory.createdAt || Date.now()`，`updatedAt` 使用了 `memory.updatedAt || createdAt`。当 createdAt 为 0（历史遗留数据）时，它被错误地设置为当前时间，抹掉了真实的创建时间。建议使用 `??` 代替 `||`"
+        },
+        {
+          "line": 150,
+          "severity": "medium",
+          "description": "HotMemory 的 `accessCount` 被硬编码为 0，但 L2 的 Memory 没有 accessCount 字段。每次从 L2 同步时，L1 的 accessCount 被重置为 0。如果 L1 缓存中有频繁访问的记忆，同步后访问计数丢失"
+        }
+      ],
+      "redundancies": [
+        {
+          "line": 275,
+          "severity": "low",
+          "description": "createMemoryMDStore 导出函数只是 `new MemoryMDStore(config)` 的包装，可以直接使用构造函数"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 58,
+          "description": "MemoryMDConfig 的 filePath 注释说 'DREAM_MEMORY.md 文件路径'，默认值是 './DREAM_MEMORY.md'。但在 memory.ts 中 generateMemoryMarkdown 的注释写的是 'MEMORY.md'"
+        },
+        {
+          "line": 116,
+          "description": "注释说 '快照旧缓存（用于后续判断哪些被挤出了）'，实际代码 `const oldCache = new Map(this.cache)` 在 `this.cache.clear()` 之前执行，注释正确"
+        }
+      ],
+      "simplifications": [
+        {
+          "line": 120,
+          "description": "L1 同步中三步选择逻辑（新记忆 Top30 + 全量 Top70 补满）可以考虑将两步合并为一个优先队列，减少多次排序"
+        }
+      ]
+    },
+    "fragment-signals.ts": {
+      "bugs": [
+        {
+          "line": 40,
+          "severity": "high",
+          "description": "escapeString 方法中的安全检测逻辑存在问题：`if (!/^[a-zA-Z0-9_-]+$/.test(str))` —— 如果字符串包含中文字符（典型查询场景），会进入转义分支，正确。但如果字符串包含中文字符后又进行了 replace 转义，结果依然被 ' 包裹在 SQL 中，中文是安全的。但问题在于：当测试为 false（全英文数字），则不转义执行 `return str`，如果字符串里有单引号（如 \"it's\"），单引号不会被转义，导致 SQL 注入风险。这个转义逻辑是错的——安全字符的检测应该反向"
+        },
+        {
+          "line": 52,
+          "severity": "medium",
+          "description": "add 方法中 `try/catch` 吞掉了插入失败的异常。如果 LanceDB 写入失败（磁盘满、连接断开），调用方不会收到错误提示。批量添加 addBatch 同样静默吞错"
+        },
+        {
+          "line": 158,
+          "severity": "medium",
+          "description": "getAllSignalStats 中 `(table as any).query().where(\"1=1\").toArray()` — 使用 '1=1' 代替 'true'（与其他文件不一致），但功能上等价。当信号表数据量极大时，全部加载到内存有 OOM 风险"
+        }
+      ],
+      "logicErrors": [
+        {
+          "line": 40,
+          "severity": "high",
+          "description": "escapeString 的安全检测正则写反了意图。意图应该是：先快速路径返回安全字符串（仅字母数字下划线连字符），不安全字符串才做转义。但快路径的 return 没有转义单引号。正确做法：始终执行 `str.replace(/'/g, \"''\")`，不需要安全检测"
+        }
+      ],
+      "redundancies": [
+        {
+          "line": 52,
+          "severity": "low",
+          "description": "add 方法中 query 截断 `options.query.substring(0, 500)` 后赋值给 signal.query，但 queryHash 用的是原始 query 的哈希。截断后的 query 和 queryHash 不对应。如果要按截断后的 query 生成哈希，应该在截断后调用 hashString。但这不影响去重（去重用的是同一 hash 算法），重复的查询不同截断位置会产生不同哈希"
+        },
+        {
+          "line": 53,
+          "description": "escapeString 方法在 fragment-signals.ts 中实际上没有被使用！`add` 和 `addBatch` 方法没有调用 escapeString，只有 `getRecallCount`、`getUniqueQueryCount`、`getSignalsByFragment` 在拼接 SQL 时调用了它。所以 escapeString 中的 bug 只影响查询路径，不影响写入路径"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 40,
+          "description": "escapeString 注释说 '更安全的转义方式' 但实际行为相反——对全英文数字字符完全不做转义。注释与行为严重冲突"
+        }
+      ],
+      "simplifications": [
+        {
+          "line": 164,
+          "description": "getAllSignalStats 中的临时 statsMap 用内部对象（含 uniqueQueries: Set, totalRelevance: number），最后再转为 result Map。可以一步到位直接构建 result Map 减少中间变量"
+        }
+      ]
+    },
+    "checkpoint.ts": {
+      "bugs": [
+        {
+          "line": 12,
+          "severity": "low",
+          "description": "DreamCheckpoint 接口中 batchCount 和 totalProcessed 字段类型为 number（JS number，安全整数范围 2^53-1）。在极端场景下（长期运行不清理 checkpoint），batchCount 可能超过 Number.MAX_SAFE_INTEGER。但实际场景不可能，标记为理论问题"
+        }
+      ],
+      "logicErrors": [
+        {
+          "line": 19,
+          "severity": "medium",
+          "description": "构造函数的 dataDir 参数没有验证是否存在。如果上层传入一个不存在的目录路径，save() 调用 `fs.writeFileSync` 时会因目录不存在而抛出 ENOENT 错误。应确保目录存在或使用 `mkdirSync` with `recursive: true`"
+        },
+        {
+          "line": 24,
+          "severity": "low",
+          "description": "load() 的 JSON.parse 调用没有 try/catch 包裹在 fs.existsSync 检查外。实际上已经有了外层 try/catch，但 catch 体只 log 不重抛。安全"
+        },
+        {
+          "line": 31,
+          "severity": "low",
+          "description": "load() 返回的 DreamCheckpoint 没有字段验证。如果 JSON 文件被手动修改或损坏，`as DreamCheckpoint` 类型断言会掩盖实际数据的无效性。调用方拿到 null 字段后可能崩溃。建议用 zod 或手动校验"
+        }
+      ],
+      "redundancies": [
+        {
+          "line": 1,
+          "severity": "low",
+          "description": "import * as fs from \"fs\" 和 import * as path from \"path\" 可以合并为 const 方式只引入需要的函数（readFileSync, writeFileSync, existsSync 等）"
+        }
+      ],
+      "commentIssues": [
+        {
+          "line": 8,
+          "description": "注释说 '负责任务进度，崩溃后能从断点恢复'，准确。但缺少关于并发安全的说明：多个 dream loop 实例同时写同一个 checkpoint 文件会导致内容损坏"
+        },
+        {
+          "line": 33,
+          "description": "clear() 注释说 '做梦全部完成后'，但调用方需要记得调用。没有防御性检查确保"做完梦"状态"
+        }
+      ],
+      "simplifications": []
+    }
+  },
+  "crossFileIssues": [
+    {
+      "severity": "critical",
+      "files": ["archive.ts:93", "archive.ts:42"],
+      "description": "addBatch vs add 不一致：addBatch 缺少 nextReviewAt 字段设置。add() 第 67 行设置了 nextReviewAt = now + 180天，但 addBatch() 第 93 行的 archives.map 没有包含此字段。插入的归档数据没有 nextReviewAt，导致后续的过期清理无法正常工作"
+    },
+    {
+      "severity": "critical",
+      "files": ["archive.ts:148", "memory-store.ts:158", "fragments.ts:249"],
+      "description": "parseArchives 方法遗漏了 nextReviewAt 字段！对比 add() 的 schema（包含 10 个字段）和 parseArchives（只解析 9 个字段——缺少 nextReviewAt）。同样问题：memory-store.ts 的 parseMemories 和 fragments.ts 的 parseFragments 分别在各自的类型检查下正常工作（它们没有 nextReviewAt 字段），但 archive.ts 有该字段却未解析"
+    },
+    {
+      "severity": "high",
+      "files": ["fragment-signals.ts:40", "fragment-signals.ts:98", "fragment-signals.ts:107", "fragment-signals.ts:133"],
+      "description": "escapeString 安全检测逻辑反了：对纯英文数字字符串不做转义，包含单引号的文本（如 \"it's\"）会直接被拼入 SQL 造成注入，即使不构成安全风险也至少会 SQL 报错。所有通过此 escapeString 拼接的查询都存在此问题"
+    },
+    {
+      "severity": "high",
+      "files": ["fragments.ts:141", "fragments.ts:164"],
+      "description": "markDreamed 的批量更新使用 tags 整体覆盖（丢失原有标签），而 markFailed 使用追加。两个方法的标签修改策略不一致。如果某碎片已经有 'important,user' 标签，markDreamed 后会变成仅 ['dreamed']"
+    },
+    {
+      "severity": "high",
+      "files": ["memory-store.ts:76", "archive.ts:56", "fragments.ts:78"],
+      "description": "所有层的 add() 方法中 embedding 数组长度固定假设为 768。如果后续更换 embedding 模型产生不同维度的向量（如 1536 维），所有 FixedSizeList(768) 的 schema 声明都需要同步修改，且缺少编译时检查。建议将 embedding 维度抽象为常量"
+    },
+    {
+      "severity": "medium",
+      "files": ["memory-store.ts:107", "archive.ts:135", "fragments.ts:190"],
+      "description": "getAll() 和 getUndreamedCount() 使用全表 `where('true').toArray()` 没有分页/limit。对于生产环境百万级数据量的场景，这是直接的性能瓶颈和 OOM 风险。虽然注释说明了业务上的原因（避免截断导致数据丢失），但建议增加安全上限和警告日志"
+    },
+    {
+      "severity": "medium",
+      "files": ["memory-store.ts:99", "memory-store.ts:137", "fragments.ts:231"],
+      "description": "MemoryStore.search() 不返回距离分数，而 ArchiveStore.search() 和 FragmentStore.searchHybrid() 返回 vectorScore + bm25Score。混合检索的能力只在 L3 和 L4 实现，L2 只有纯向量搜索。这让 L2 的记忆检索无法做重排序或评分融合"
+    },
+    {
+      "severity": "medium",
+      "files": ["memory-store.ts:47", "archive.ts:195", "fragments.ts:263"],
+      "description": "parseEmbedding、parseTags、parseSourceFragments 三个函数在 3 个文件中各定义了 3 次（共 6 次重复）。建议提取到共享文件（如 src/data/utils.ts 或 src/data/parsers.ts）"
+    },
+    {
+      "severity": "medium",
+      "files": ["fragments.ts:37", "archive.ts:175"],
+      "description": "fragments.ts 使用 JS BM25（依赖全量加载+内存索引），而 archive.ts 使用 LanceDB FTS 索引。两种索引方式的混合检索策略不一致。虽然各有取舍（JS BM25 可以自定义参数），但增加了维护成本"
+    },
+    {
+      "severity": "medium",
+      "files": ["memory-md.ts:154", "memory.ts:32"],
+      "description": "memory.ts 中 AddMemoryOptions 没有被 memory-md.ts 用到。memory-md.ts 直接构造 HotMemory 对象，而 generateMemoryMarkdown 函数使用 Memory 类型。AddMemoryOptions 实际上只在 memory-store.ts 中使用。可确认是否应将 AddMemoryOptions 定义移到 memory-store.ts 或一个单独文件"
+    },
+    {
+      "severity": "low",
+      "files": ["memory-md.ts:116-138", "memory-store.ts:163"],
+      "description": "L1 同步时会取出 L2 全量数据，使用 sort/filter/slice 做分层选择，然后再将挤出的记忆写入 L3。如果 L2 数据量大，每次 syncFromLayer2 的开销都很高（全量读取 + 排序 + 选择 + 逐条写入 L3）。目前没有增量同步机制"
+    },
+    {
+      "severity": "low",
+      "files": ["checkpoint.ts:19", "memory-md.ts:58"],
+      "description": "checkpoint.ts 的 dataDir 使用 path.join 拼接，而 memory-md.ts 的 filePath 使用相对路径。两个模块没有统一的 data directory 配置入口。建议在 system 级配置中统一 dataDir"
+    }
+  ],
+  "overallHealth": "needs-fix",
+  "summary": "子系统层代码整体结构清晰，模块划分合理，分层设计（L1-L4）符合预期的记忆管理架构。存在 4 个 critical 级别的问题需要立即修复：archive.ts addBatch 缺失 nextReviewAt、archive.ts parseArchives 缺失 nextReviewAt、fragments.ts markDreamed 覆盖 tags、fragment-signals.ts escapeString 安全检测逻辑反了。此外有多个 high 级别问题：L1 同步中 embedding 字段丢失、挤出归档的 score || 回退误判、markDreamed 与 markFailed 标签策略不一致。代码重复（parse 函数三处重复）建议提取为公共工具。全表加载无 limit 是性能隐患。建议在 1 周内完成 critical 和 high 级别问题的修复"
+}

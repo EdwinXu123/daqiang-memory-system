@@ -332,7 +332,9 @@ export class HybridRetrieval {
       }
 
       // LanceDB FTS 的 _score 字段包含 BM25 分数
-      return raw.map((r: any) => ({
+      return raw
+        .filter((r: any) => !Number(r.invalidAt ?? 0))
+        .map((r: any) => ({
         id: r.id,
         content: r.content,
         embedding: r.embedding,

@@ -30,6 +30,16 @@ export interface Memory {
    * 用途：大哥明确要求长期保留的事实（身份、约束、拍板决定）。
    */
   isPermanent?: boolean;
+  /**
+   * 事实生效时间（毫秒时间戳）。0/undefined = 未知。
+   * 与 invalidAt 一起构成「时间有效期」（借鉴 MemoryBear 的 valid_at / invalid_at）。
+   */
+  validAt?: number;
+  /**
+   * 事实失效时间（毫秒时间戳）。0 = 仍然有效。
+   * 新事实取代旧事实时把旧的标成失效，而不是两条矛盾记忆并存。
+   */
+  invalidAt?: number;
 }
 
 export interface AddMemoryOptions {
@@ -53,4 +63,8 @@ export interface AddMemoryOptions {
   semanticDedupThreshold?: number;
   /** 永久记忆标记（默认 false）：true 时不参与降级/清理 */
   isPermanent?: boolean;
+  /** 事实生效时间（默认写入时刻） */
+  validAt?: number;
+  /** 事实失效时间（默认 0 = 有效）；L3 恢复时带上原值 */
+  invalidAt?: number;
 }
