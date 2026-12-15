@@ -137,7 +137,7 @@ export class EmbeddingService {
    */
   async healthCheck(): Promise<boolean> {
     try {
-      const response = await fetch(`${this.options.baseURL}/api/tags`, { method: "GET" });
+      const response = await fetch(`${this.options.baseURL}/models`, { method: "GET" });
       return response.ok;
     } catch {
       return false;

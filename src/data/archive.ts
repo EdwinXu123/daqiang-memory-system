@@ -189,8 +189,12 @@ export class ArchiveStore {
     limit: number = 10
   ): Promise<Array<ArchivedMemory & { vectorScore: number; bm25Score: number }>> {
     // 1. 向量检索：使用 LanceDB 原生索引，不全量加载
+    // 全 0 向量（embedding 服务不可用时的降级值）不参与向量检索，只走 FTS
     const table = await this.db.getArchiveTable();
-    const vectorResults = await (table as any).vectorSearch(queryEmbedding).limit(limit * 2).toArray();
+    const hasVector = queryEmbedding.some(v => v !== 0);
+    const vectorResults = hasVector
+      ? await (table as any).vectorSearch(queryEmbedding).limit(limit * 2).toArray()
+      : [];
     const archives = this.parseArchives(vectorResults);
     
     // 2. 计算向量分数（从索引结果获取，已排序）
@@ -215,6 +219,19 @@ export class ArchiveStore {
             a.bm25Score = score;
           }
         });
+
+        // 纯 FTS 命中也要召回：只合并分数会让「向量没搜到、关键词精确命中」的归档永远查不到
+        const vectorIds = new Set(withVectorScore.map(a => a.id));
+        for (const row of ftsResultRows || []) {
+          if (vectorIds.has(row.id)) continue;
+          const [parsed] = this.parseArchives([row]);
+          if (!parsed) continue;
+          withVectorScore.push({
+            ...parsed,
+            vectorScore: 0,
+            bm25Score: ftsMap.get(row.id) ?? 0
+          });
+        }
       } catch (error) {
         console.warn(`[ArchiveStore] FTS search failed: ${(error as Error).message}`);
       }

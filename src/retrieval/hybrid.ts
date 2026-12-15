@@ -11,6 +11,7 @@ import { MemoryMDStore } from "../data/memory-md";
 import { BM25Retriever } from "./bm25";
 import { Memory } from "../data/memory";
 import { QueryRewriter } from "./query-rewriter";
+import { parseEmbedding, parseTags, parseSourceFragments } from "../data/db-utils";
 
 export interface RetrievalOptions {
   vectorWeight?: number;    // 向量检索权重
@@ -23,6 +24,7 @@ export interface RetrievalOptions {
   target_type?: 'memory' | 'resource' | 'skill' | 'all'; // 按类型过滤
   include_abstract?: boolean; // 是否包含 L0 摘要（默认 true）
   include_overview?: boolean; // 是否包含 L1 概览（默认 true）
+  mmrLambda?: number;       // MMR 相关性权重（默认 0.5，来自 config.retrieval.mmrLambda）
 }
 
 /**
@@ -52,6 +54,8 @@ const DEFAULT_OPTIONS: RetrievalOptions = {
 export class HybridRetrieval {
   private bm25Layer1: BM25Retriever | null = null;
   private queryRewriter: QueryRewriter;
+  /** 最近一次检索实际使用的查询向量（上层重排复用它，一次检索只 embed 一次） */
+  private lastQueryEmbedding: number[] = [];
 
   // L1 缓存
   private layer1Cache: {
@@ -97,7 +101,15 @@ export class HybridRetrieval {
     }
 
     // Step 2: 用改写后的 query 做 embedding（更精确的向量）
-    const queryEmbedding = await this.embeddingService.embed(rewritten.rewritten);
+    // embedding 服务抖动不该让整次检索失败：失败则退化为纯关键词检索
+    let queryEmbedding: number[];
+    try {
+      queryEmbedding = await this.embeddingService.embed(rewritten.rewritten);
+    } catch (error) {
+      console.warn(`[HybridRetrieval] embedding 失败，退化为纯关键词检索: ${(error as Error).message}`);
+      queryEmbedding = new Array(1024).fill(0);
+    }
+    this.lastQueryEmbedding = queryEmbedding;
 
     const mainResults = await this.searchMainLayers(rewritten.rewritten, queryEmbedding, opts);
 
@@ -110,7 +122,7 @@ export class HybridRetrieval {
 
     const merged = this.mergeWithFallback(mainResults, fallbackResults);
     const boosted = this.boostL4Results(merged, rewritten.rewritten, queryEmbedding);
-    const reranked = this.mmrRerank(boosted, queryEmbedding, opts.limit!);
+    const reranked = this.mmrRerank(boosted, queryEmbedding, opts.limit!, opts.mmrLambda ?? 0.5);
 
     // Step 3: 添加 L0/L1 摘要（如果配置了包含）
     if (opts.include_abstract || opts.include_overview) {
@@ -123,6 +135,14 @@ export class HybridRetrieval {
     }
 
     return reranked;
+  }
+
+  /**
+   * 最近一次检索实际使用的查询向量（没有则 null）
+   * system 层重排直接复用它，避免同一次检索重复调用 embedding 服务。
+   */
+  getLastQueryEmbedding(): number[] | null {
+    return this.lastQueryEmbedding.length > 0 ? this.lastQueryEmbedding : null;
   }
 
   /**
@@ -171,8 +191,14 @@ export class HybridRetrieval {
     }
 
     try {
-      // 用 FTS 检索，不依赖 embedding 质量
-      const results = await this.fragmentStore.searchHybrid(queryEmbedding, query, limit);
+      // 有向量时走向量+FTS 混合；embedding 不可用时退化为纯关键词，避免全 0 向量污染排序
+      const hasVector = queryEmbedding.some(v => v !== 0);
+      const results = hasVector
+        ? await this.fragmentStore.searchHybrid(queryEmbedding, query, limit)
+        : await this.fragmentStore.searchByKeywords(
+            query.split(/\s+/).filter((k: string) => k.length > 1),
+            limit
+          );
 
       // combinedScore 范围 0.5-1.0，代表向量(70%)+FTS(30%)的真实混合相关性
       // MMR 直接用它作为 relevance 信号，不再用 boost 公式绕弯
@@ -234,8 +260,11 @@ export class HybridRetrieval {
   ): Promise<Array<Memory & { vectorScore: number; bm25Score: number; layer: number }>> {
     const results: Array<Memory & { vectorScore: number; bm25Score: number; layer: number }> = [];
 
+    // 向量可用性：embedding 服务失败时会传全 0 向量，此时只走 FTS
+    const hasVector = queryEmbedding.some(v => v !== 0);
+
     // === Layer 2 向量检索 ===
-    const layer2Vector = await this.memoryStore.search(queryEmbedding, opts.limit! * 2);
+    const layer2Vector = hasVector ? await this.memoryStore.search(queryEmbedding, opts.limit! * 2) : [];
 
     // 按类型过滤（如果在选项中指定了 target_type）
     const filteredByType = opts.target_type && opts.target_type !== 'all'
@@ -346,17 +375,19 @@ export class HybridRetrieval {
       }
 
       // LanceDB FTS 的 _score 字段包含 BM25 分数
+      // 原生行是 Arrow 结构（embedding 是 FixedSizeList、tags/sourceFragments 是 List），
+      // 直接用会让下游 cosine/标签匹配全失效，必须走统一的 parse 工具。
       return raw
         .filter((r: any) => !Number(r.invalidAt ?? 0))
         .map((r: any) => ({
         id: r.id,
         content: r.content,
-        embedding: r.embedding,
+        embedding: parseEmbedding(r.embedding),
         score: r.score || 5,
-        tags: r.tags || [],
+        tags: parseTags(r.tags),
         createdAt: Number(r.createdAt) || Date.now(),
         updatedAt: Number(r.updatedAt) || Date.now(),
-        sourceFragments: r.sourceFragments || [],
+        sourceFragments: parseSourceFragments(r.sourceFragments),
         bm25Score: this.normalizeFtsScore(r._score)
       }));
     } catch (error) {
@@ -539,8 +570,8 @@ export class HybridRetrieval {
 
   /**
    * 对 L4 兜底结果做关键词匹配 boost
-   * L4 嵌入是伪嵌入（内容 hash），向量相似度无意义，用 queryEmbedding 替换伪嵌入，
-   * 使 MMR 重排时 cosineSimilarity = 1，L4 结果排在前面
+   * 只调分数（上限 1），不动 embedding：替换成 queryEmbedding 会让所有 L4 结果彼此
+   * 相似度恒为 1，MMR 的多样性完全失效，还会把低分碎片抬到前排。
    */
   private boostL4Results(results: Memory[], query: string, queryEmbedding: number[]): Memory[] {
     const keywords = query.toLowerCase().split(/\s+/).filter(k => k.length > 1);
@@ -550,10 +581,10 @@ export class HybridRetrieval {
 
     return results.map(m => {
       if (m.layer === 4) {
+        const hitRatio = keywords.filter(k => (m.content || "").toLowerCase().includes(k)).length / keywords.length;
         return {
           ...m,
-          embedding: queryEmbedding,
-          score: (m.score || 0) + (keywords.filter(k => (m.content || "").toLowerCase().includes(k)).length / keywords.length)
+          score: Math.min(1, (m.score || 0) + hitRatio)
         };
       }
       return m;
@@ -563,7 +594,7 @@ export class HybridRetrieval {
   /**
    * MMR 多样性重排序
    */
-  private mmrRerank(results: Memory[], queryEmbedding: number[], limit: number): Memory[] {
+  private mmrRerank(results: Memory[], queryEmbedding: number[], limit: number, lambda: number = 0.5): Memory[] {
     if (results.length <= limit) {
       return results;
     }
@@ -579,8 +610,16 @@ export class HybridRetrieval {
         const m = remaining[i];
 
         let relevance = 0;
-        if (m.embedding && m.embedding.length > 0) {
+        // 融合分（向量+关键词）比单一 cosine 更能代表相关性，有就优先用
+        const combined = (m as any).combinedScore;
+        if (typeof combined === 'number') {
+          relevance = combined;
+        } else if (m.embedding && m.embedding.length > 0) {
           relevance = this.cosineSimilarity(queryEmbedding, m.embedding);
+        }
+        // L1 段落没有向量（全 0），用 BM25 分做兜底（分数上限约 10）
+        if (relevance === 0 && m.layer === 1 && typeof m.score === 'number') {
+          relevance = Math.min(1, m.score / 10);
         }
         // L4: combinedScore 范围约 0.5-1.0（sigmoid 归一化后的 BM25 + 标准化向量分）
         // 用 combinedScore 直接作为 relevance，0.5 以下说明 FTS 和向量都没命中
@@ -603,7 +642,7 @@ export class HybridRetrieval {
           }
         }
 
-        const mmrScore = 0.5 * relevance + 0.5 * diversity;
+        const mmrScore = lambda * relevance + (1 - lambda) * diversity;
 
         if (mmrScore > bestScore) {
           bestScore = mmrScore;

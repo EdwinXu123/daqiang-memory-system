@@ -219,7 +219,7 @@ export class BM25Retriever {
   /**
    * 计算 BM25 分数
    */
-  private calculateBM25(doc: DocumentIndex, queryTokens: string[]): number {
+  private calculateBM25(doc: DocumentIndex, queryTokens: string[], avgDocLength: number = this.getAverageDocLength()): number {
     let score = 0;
 
     for (const token of queryTokens) {
@@ -232,8 +232,7 @@ export class BM25Retriever {
       const k1 = this.config.k1;
       const b = this.config.b;
 
-      // 长度归一化
-      const avgDocLength = this.getAverageDocLength();
+      // 长度归一化（avgDocLength 由调用方算一次传入，避免每篇文档都遍历全库）
       const docLengthNorm = 1 - b + b * (doc.length / avgDocLength);
 
       // 词频归一化
@@ -269,11 +268,12 @@ export class BM25Retriever {
       return [];
     }
 
-    // 计算所有文档的分数
+    // 计算所有文档的分数（平均长度只算一次）
     const scores: Array<{ id: string; score: number; content: string }> = [];
+    const avgDocLength = this.getAverageDocLength();
 
     for (const doc of this.documents.values()) {
-      const score = this.calculateBM25(doc, queryTokens);
+      const score = this.calculateBM25(doc, queryTokens, avgDocLength);
       
       if (score > 0) {
         scores.push({

@@ -30,7 +30,7 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
   ) {
     super(memoryStore, archiveStore, embeddingService, memoryMDStore, fragmentStore, bm25Config);
     
-    this.enableTrace = true;
+    this.enableTrace = false;
     this.printTrace = false;
     
     if (llmClient) {

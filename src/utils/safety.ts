@@ -52,7 +52,11 @@ export class SafetyModule {
    * 检查文本是否包含疑似 secret
    */
   hasLikelySecret(text: string): boolean {
-    return SECRET_PATTERNS.some(p => p.regex.test(text));
+    // 正则带 /g，test() 会推进 lastIndex，同一 pattern 下次调用可能从中间开始而漏判
+    return SECRET_PATTERNS.some(p => {
+      p.regex.lastIndex = 0;
+      return p.regex.test(text);
+    });
   }
 
   /**

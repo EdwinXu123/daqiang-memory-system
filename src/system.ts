@@ -395,11 +395,12 @@ export class MemorySystem {
         useBM25: this.options.enableBM25,
         target_type: targetType,
         include_abstract: includeSummary,
-        include_overview: includeSummary
+        include_overview: includeSummary,
+        mmrLambda: this.config.retrieval.mmrLambda
       });
 
-      // 2. 生成查询向量
-      const queryEmbedding = await this.embedding.embed(query);
+      // 2. 查询向量：复用检索层刚算过的那个，同一次检索只 embed 一次
+      const queryEmbedding = this.retrieval.getLastQueryEmbedding() ?? await this.embedding.embed(query);
 
       // 3. 批量获取 recall 信号统计(用于 recency 评分)
       const resultIds = results.map(r => r.id);
