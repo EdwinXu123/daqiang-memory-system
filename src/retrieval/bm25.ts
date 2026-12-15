@@ -31,40 +31,45 @@ const DEFAULT_CONFIG: Required<BM25Config> = {
 
 /**
  * 简单的分词器
- * 中文按字符，英文按单词
+ * 英文按单词（统一小写），中文切成二元组（bigram）
+ * 中文不能按单字切：minTermLength 默认 2，单字会被全部过滤掉，
+ * 结果是中文文档索引为空、中文查询直接返回空结果。
  */
 function tokenize(text: string): string[] {
   const tokens: string[] = [];
   let currentWord = "";
-  
+  let cjkRun = "";
+
+  const flushWord = () => {
+    if (currentWord.length >= 2) tokens.push(currentWord.toLowerCase());
+    currentWord = "";
+  };
+  const flushCjk = () => {
+    if (!cjkRun) return;
+    if (cjkRun.length === 1) {
+      tokens.push(cjkRun);
+    } else {
+      for (let i = 0; i + 1 < cjkRun.length; i++) tokens.push(cjkRun.slice(i, i + 2));
+    }
+    cjkRun = "";
+  };
+
   for (const char of text) {
     if (/[\u4e00-\u9fa5]/.test(char)) {
-      // 中文字符：直接添加为新 token
-      if (currentWord) {
-        // 先保存当前的英文单词
-        if (currentWord.length >= 2) {
-          tokens.push(currentWord);
-        }
-        currentWord = "";
-      }
-      tokens.push(char);
+      flushWord();
+      cjkRun += char;
     } else if (/[a-zA-Z0-9]/.test(char)) {
-      // 英文字符：累积成单词
+      flushCjk();
       currentWord += char;
     } else {
-      // 空格或其他字符：作为分隔符
-      if (currentWord && currentWord.length >= 2) {
-        tokens.push(currentWord);
-      }
-      currentWord = "";
+      flushWord();
+      flushCjk();
     }
   }
-  
-  // 处理最后一个单词
-  if (currentWord && currentWord.length >= 2) {
-    tokens.push(currentWord);
-  }
-  
+
+  flushWord();
+  flushCjk();
+
   return tokens;
 }
 
