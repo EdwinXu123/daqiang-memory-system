@@ -28,7 +28,13 @@ const KEEP_DEFAULT = 7;
 // 解析命令行参数
 const args = process.argv.slice(2);
 const keepIndex = args.indexOf("--keep");
-const keepCount = keepIndex >= 0 ? parseInt(args[keepIndex + 1]) : KEEP_DEFAULT;
+const keepRaw = keepIndex >= 0 ? parseInt(args[keepIndex + 1], 10) : NaN;
+// --keep 后面没给值（或给了非数字）时 parseInt 得 NaN，slice(NaN) 会把所有备份删光
+if (keepIndex >= 0 && (!Number.isFinite(keepRaw) || keepRaw < 1)) {
+  console.error(`❌ --keep 需要一个 ≥1 的数字，收到: ${JSON.stringify(args[keepIndex + 1])}`);
+  process.exit(1);
+}
+const keepCount = Number.isFinite(keepRaw) ? keepRaw : KEEP_DEFAULT;
 const noZip = args.includes("--no-zip");
 
 // 确保备份目录存在

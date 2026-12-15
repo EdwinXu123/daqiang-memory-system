@@ -196,12 +196,13 @@ export class DreamingService {
     }
 
     const newContents = entries.map(e => e.content);
-    let embeddings: number[][] = [];
+    let embeddings: (number[] | null)[] = [];
     if (this.embeddingService) {
-      try {
-        embeddings = await this.embeddingService.embedBatch(newContents, 10, 500);
-      } catch {
-        embeddings = newContents.map(() => new Array(1024).fill(0));
+      // 不吞异常：embedding 失败就必须中止本轮，否则零向量会被写进 L2、这条记忆从此检索不到
+      embeddings = await this.embeddingService.embedBatch(newContents, 10, 500);
+      const failed = embeddings.findIndex(x => !x);
+      if (failed >= 0) {
+        throw new Error(`第 ${failed} 条 embedding 失败，跳过本轮合并写入（下次做梦重试）`);
       }
     } else {
       embeddings = newContents.map(() => new Array(1024).fill(0));
@@ -361,21 +362,19 @@ export class DreamingService {
     if (needsEmbed.length === 0) return memories;
 
     const contents = needsEmbed.map(m => m.content);
-    let embeds: number[][] = [];
+    let embeds: (number[] | null)[] = [];
     if (this.embeddingService) {
-      try {
-        embeds = await this.embeddingService.embedBatch(contents, 10, 500);
-      } catch {
-        embeds = contents.map(() => new Array(1024).fill(0));
-      }
+      embeds = await this.embeddingService.embedBatch(contents, 10, 500);
     } else {
-      embeds = contents.map(() => new Array(1024).fill(0));
+      embeds = contents.map(() => null);
     }
 
     return memories.map(m => {
       if (!m.embedding || m.embedding.every(v => v === 0)) {
         const idx = needsEmbed.indexOf(m);
-        return { ...m, embedding: embeds[idx] || new Array(1024).fill(0) };
+        const got = embeds[idx];
+        // 拿不到就保持原样，不写零向量占位
+        return got ? { ...m, embedding: got } : m;
       }
       return m;
     });

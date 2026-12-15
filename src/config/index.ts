@@ -66,7 +66,9 @@ function parseMode(value: string | undefined): "on" | "off" {
 
 function buildDefaultConfig(): Config {
   const scheduledMode = parseMode(process.env.DREAM_SCHEDULED_MODE);
-  const scheduledHour = Math.min(23, Math.max(0, parsePositiveInt(process.env.DREAM_SCHEDULED_HOUR, 3)));
+  // 注意：0 点是合法值，不能用 parsePositiveInt（它把 0 当无效值退回默认 3）
+  const hourRaw = Number.parseInt(process.env.DREAM_SCHEDULED_HOUR ?? "", 10);
+  const scheduledHour = Math.min(23, Math.max(0, Number.isFinite(hourRaw) ? hourRaw : 3));
   const lockFilePath = path.join(path.dirname(DATA_DIR), ".dream_process.lock");
 
   return {

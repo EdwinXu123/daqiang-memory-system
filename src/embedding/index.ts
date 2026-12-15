@@ -70,9 +70,10 @@ export class EmbeddingService {
 
   /**
    * 批量生成 embedding
+   * 失败的位置返回 null（不返回零向量：零向量写进库里等于这条记忆永远检索不到）
    */
-  async embedBatch(texts: string[], batchSize: number = 10, delayMs: number = 500): Promise<number[][]> {
-    const results: number[][] = [];
+  async embedBatch(texts: string[], batchSize: number = 10, delayMs: number = 500): Promise<(number[] | null)[]> {
+    const results: (number[] | null)[] = [];
     let failedCount = 0;
 
     for (let i = 0; i < texts.length; i += batchSize) {
@@ -83,9 +84,15 @@ export class EmbeddingService {
           const embedding = await this.embed(text);
           results.push(embedding);
         } catch (e: any) {
-          console.warn(`[EmbeddingService] embedBatch 失败: ${e.message}`);
-          failedCount++;
-          results.push(new Array(this.options.dimensions).fill(0));
+          // 重试一次：限流/瞬时 5xx 很常见
+          await this.delay(Math.max(delayMs, 1000));
+          try {
+            results.push(await this.embed(text));
+          } catch (e2: any) {
+            console.warn(`[EmbeddingService] embedBatch 失败（已重试）: ${e2.message}`);
+            failedCount++;
+            results.push(null);
+          }
         }
         if (batch.indexOf(text) < batch.length - 1) {
           await this.delay(delayMs);
