@@ -43,10 +43,16 @@ export class CheckpointStore {
    * 保存 checkpoint
    */
   save(checkpoint: DreamCheckpoint): void {
+    // 原子写：先写临时文件再 rename。
+    // 直接覆盖写时，进程若在写到一半被 kill（看门狗 exit(2) / 断电），
+    // 会留下半截 JSON，下次 load 解析失败等于整轮进度全丢。
+    const tmp = `${this.checkpointPath}.tmp-${process.pid}`;
     try {
-      fs.writeFileSync(this.checkpointPath, JSON.stringify(checkpoint, null, 2), "utf-8");
+      fs.writeFileSync(tmp, JSON.stringify(checkpoint, null, 2), "utf-8");
+      fs.renameSync(tmp, this.checkpointPath);
     } catch (error) {
       console.error("[Checkpoint] 保存失败:", (error as Error).message);
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
     }
   }
 

@@ -383,7 +383,7 @@ export class MemoryStore {
       createdAt: Number(r.createdAt),
       updatedAt: Number(r.updatedAt),
       sourceFragments: this.parseSourceFragments(r.sourceFragments),
-      agent: r.agent ?? "unknown",
+      // refined_memory 没有 agent 列（agent 只存在于 L4 碎片），不要伪造 "unknown"
       type: r.type as 'memory' | 'resource' | 'skill' | undefined,
       abstract: r.abstract || undefined,
       overview: r.overview || undefined,
