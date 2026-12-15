@@ -620,7 +620,7 @@ export class DreamingService {
         let inferredSourceIds: string[] = [];
         if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
           inferredSourceIds = e.sourceIds;
-        } else if (sourceIds.length === entries.length) {
+        } else if (sourceIds.length === parsed.entries!.length) {
           // 只有条数一一对应时按下标分配才说得通；条数不同时宁可为空，也不要张冠李戴
           inferredSourceIds = [sourceIds[i]];
         }
