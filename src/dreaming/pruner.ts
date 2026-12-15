@@ -211,13 +211,12 @@ export class SynapsePruner {
 
     for (const mem of sorted) {
       const emb = mem.embedding;
-      const usable = Array.isArray(emb) && emb.length > 0 && emb.some(v => v !== 0);
 
       let match: Memory | null = null;
-      if (usable) {
+      if (isUsableEmbedding(emb)) {
         for (const rep of kept) {
           const repEmb = rep.embedding;
-          if (!Array.isArray(repEmb) || repEmb.length !== emb.length) continue;
+          if (!isUsableEmbedding(repEmb) || repEmb.length !== emb.length) continue;
           if (cosineSimilarity(emb, repEmb) >= threshold) {
             match = rep;
             break;
@@ -237,8 +236,25 @@ export class SynapsePruner {
   }
 }
 
+/**
+ * 向量是否可用于比较。
+ *
+ * ⚠️ 必须接受 TypedArray：parseEmbedding 声明返回 number[]，但从 LanceDB 读回来
+ * 实际是 Float32Array（Arrow 的 toArray() 是 typed array，.map 后仍是）。只认
+ * Array.isArray 会让真实库里的每一条都判定「不可比较」，近重复归并静默失效。
+ */
+function isUsableEmbedding(e: unknown): e is ArrayLike<number> {
+  if (!e || typeof (e as ArrayLike<number>).length !== 'number') return false;
+  const arr = e as ArrayLike<number>;
+  if (arr.length === 0) return false;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i] !== 0) return true;
+  }
+  return false;
+}
+
 /** 余弦相似度；零向量返回 0（表示不可比较） */
-function cosineSimilarity(a: number[], b: number[]): number {
+function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): number {
   let dot = 0, na = 0, nb = 0;
   for (let i = 0; i < a.length; i++) {
     dot += a[i] * b[i];

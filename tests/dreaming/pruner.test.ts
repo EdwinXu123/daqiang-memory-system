@@ -90,6 +90,19 @@ describe('SynapsePruner.partitionNearDuplicates', () => {
     expect(kept).toHaveLength(3);
   });
 
+  it('接受 Float32Array 向量（真实库里 parseEmbedding 返回的就是它）', () => {
+    const pruner = new SynapsePruner();
+    const memories: Memory[] = [
+      mem({ id: 'f32-a', content: '大哥去越南出差', score: 5, embedding: new Float32Array(nearVector(2)) as unknown as number[] }),
+      mem({ id: 'f32-b', content: '大哥去越南出差了', score: 4, embedding: new Float32Array(nearVector(2, 0.02)) as unknown as number[] }),
+    ];
+
+    const { toArchive, mergedInto } = pruner.partitionNearDuplicates(memories, 0.92);
+
+    expect(toArchive.map(m => m.id)).toEqual(['f32-b']);
+    expect(mergedInto.get('f32-b')).toBe('f32-a');
+  });
+
   it('空输入返回空结果', () => {
     const pruner = new SynapsePruner();
     const result = pruner.partitionNearDuplicates([], 0.92);
