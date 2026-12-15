@@ -19,6 +19,13 @@ export interface LLMClient {
   complete(prompt: string, operation?: string): Promise<string>;
 }
 
+/**
+ * merge 步骤判定「LLM 条目是某条输入记忆的改写」的最低余弦相似度。
+ * 0.25 太低：仅共享词汇的不同主题也会被错配，继承错误的 score/sourceFragments。
+ * 0.5 仍低于 bge-m3 对同义改写常见的 0.6–0.8，不会漏掉真正的合并。
+ */
+const MERGE_MATCH_MIN_SIM = 0.5;
+
 export interface MemoryEntry {
   content: string;
   tags?: string[];
@@ -285,7 +292,7 @@ export class DreamingService {
         }
       }
 
-      if (bestIdx === -1 || bestSim < 0.25) {
+      if (bestIdx === -1 || bestSim < MERGE_MATCH_MIN_SIM) {
         // 全新条目 → 生成 embedding 并添加
         let embedding = new Array(1024).fill(0);
         if (this.embeddingService && e.content) {

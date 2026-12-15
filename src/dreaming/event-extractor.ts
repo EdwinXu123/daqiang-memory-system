@@ -24,6 +24,8 @@ export interface ExtractedEvent {
   subject?: string;
   timestampRef?: string;
   confidence: number;
+  /** 这条事件真正来自哪个碎片（用于 sourceFragmentIds 归属） */
+  sourceFragmentId?: string;
 }
 
 export class EventExtractor {
@@ -87,6 +89,7 @@ export class EventExtractor {
       for (const e of events) {
         e.subject = frag.sessionId;
         e.timestampRef = new Date(frag.timestamp).toISOString();
+        e.sourceFragmentId = frag.id;
       }
       allEvents.push(...events);
     }
@@ -113,7 +116,8 @@ export class EventExtractor {
       subject: e.subject,
       timestampRef: e.timestampRef,
       confidence: e.confidence,
-      sourceFragmentIds: fragmentIds.slice(0, 5),
+      // 归属到真正产出该事件的碎片，而不是整批前 5 条
+      sourceFragmentIds: e.sourceFragmentId ? [e.sourceFragmentId] : [],
       createdAt: Date.now(),
     }));
 

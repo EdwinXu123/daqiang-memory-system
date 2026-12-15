@@ -55,6 +55,16 @@ export class ArchiveStore {
     const id = options.id || crypto.randomUUID();  // 复用原 ID 去重
     const now = Date.now();
 
+    // 幂等：容量治理/失效归档是「先写 L3 再删 L2」，若上次删 L2 失败，
+    // 下一轮会用同一 id 再写一次。已存在就跳过，避免 L3 出现同 id 重复行。
+    if (options.id) {
+      const existing = await this.getById(options.id);
+      if (existing) {
+        console.warn(`[ArchiveStore] ${options.id} 已在 L3，跳过重复归档`);
+        return options.id;
+      }
+    }
+
     const archive: ArchivedMemory = {
       id,
       content: options.content,

@@ -248,18 +248,27 @@ export class DreamLoop {
         const memories = await this.memoryStore.getAll();
         const consolidated = await this.dreamingService.consolidate(fragments, memories);
 
-        // 零产出守卫（2026-11-13）：非空碎片经 summarize 重试仍 0 条 → 不标记已处理、不推进
-        // checkpoint，整批 park 为 is_failed（碎片留在 L4 可恢复，不进后续流水线防死循环），
-        // 打 zero_output 事件留痕。旧行为是照标 markDreamed → 静默丢一整夜。
+        // 零产出守卫：非空碎片经 summarize 重试仍 0 条 → 打 zero_output 留痕，推进 cursor 后继续，
+        // 不标 is_failed、不 park：这批碎片保留为「未做梦」，下一轮会自动重试（最早优先），
+        // 既不会在同一轮里死循环，也不会因为一次 LLM 故障让整夜停摆、必须人工恢复。
         if (consolidated.length === 0) {
-          console.warn(`[DreamLoop] 第 ${batchCount} 批 ${fragments.length} 条碎片产出 0 条记忆（重试后仍为空），park 为 is_failed，不推进 cursor`);
-          this.eventLogger.zeroOutput(batchCount, fragments.length, `zero memories after retries, batch marked is_failed`);
-          await this.fragmentStore.markFailed(fragments.map(f => f.id));
+          console.warn(`[DreamLoop] 第 ${batchCount} 批 ${fragments.length} 条碎片产出 0 条记忆（重试后仍为空），保留待重试并推进 cursor`);
+          this.eventLogger.zeroOutput(batchCount, fragments.length, `zero memories after retries, keep undreamed for retry`);
           this.eventLogger.batchEnd(batchCount, 0, fragments.length);
           totalProcessed += fragments.length;
+          if (lastFragment) {
+            lastProcessedTimestamp = lastFragment.timestamp;
+            this.checkpointStore.save({
+              lastProcessedTimestamp,
+              lastProcessedId: lastFragment.id,
+              batchCount,
+              totalProcessed,
+              startedAt: Date.now(),
+              updatedAt: Date.now()
+            });
+          }
           await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
-          continue; // 不 markDreamed、不推进 checkpoint；已 park 为 is_failed，不会自动重跑（防死循环），
-                   // 需人工 resetDreamTags(ids) 恢复后再进流水线；同批后续碎片不受影响
+          continue;
         }
 
         const existingMemoryIds = new Set(memories.map(m => m.id));
@@ -297,11 +306,13 @@ export class DreamLoop {
 
         // 新旧时效检查（valid_at / invalid_at）：新事实取代旧说法时，把旧的标失效而不是两条并存。
         // 只标不删：检索默认不再召回，留 7 天供溯源后由 Step 2.85 归档到 L3。
+        const supersededIds = new Set<string>();
         if (toKeep.length > 0 && memories.length > 0) {
           try {
             const superseded = await this.dreamingService.resolveSuperseded(toKeep, memories);
             for (const s of superseded) {
               await this.memoryStore.markInvalid(s.id);
+              supersededIds.add(s.id);
               console.log(`[DreamLoop] 旧记忆已失效: ${s.id}（${s.reason}）`);
             }
           } catch (e: any) {
@@ -311,7 +322,11 @@ export class DreamLoop {
 
         // 查重（2026-10-24 改严）：原先只比 content.substring(0, 100) —— 长内容前 100 字不同就
         // 放行（漏判），前 100 字相同但后半段不同又会被误杀。现在归一化后比全文 + 子串近似。
-        const existingNormContents = memories.map(m => normalizeForCompare(m.content));
+        // 已失效/本轮刚被取代的旧记忆不参与查重：它们马上要被归档，不能再挡住替代它们的新事实
+        // （否则新旧两条可能都不在有效集合里）。
+        const existingNormContents = memories
+          .filter(m => !m.invalidAt && !supersededIds.has(m.id))
+          .map(m => normalizeForCompare(m.content));
         const existingNormSet = new Set(existingNormContents);
         const addedThisBatchNorm: string[] = [];
         let addedThisBatch = 0;
@@ -380,24 +395,13 @@ export class DreamLoop {
         this.eventLogger.batchEnd(batchCount, addedThisBatch, fragments.length);
         console.log(`[DreamLoop] 本批完成: 处理${fragments.length}碎片 → 新增${addedThisBatch}记忆 (跳过 ${skippedExisting} 条L2重复, ${skippedInternal} 条本批重复)`);
       } catch (error: any) {
-        // 处理失败：不打失败标记，不保存 checkpoint
-        // 下次 cron 启动时重试这批碎片
-        console.error(`[DreamLoop] 本批处理失败 (${fragments.length} 碎片), 下次重试: ${error.message}`);
+        // 处理失败：不推进 cursor、不保存 checkpoint，直接结束本轮。
+        // 旧行为是推进 cursor 后继续：一旦本轮早停，checkpoint 保留，本批未处理的碎片就会被
+        // `timestamp > cursor` 永久跳过。现在下一轮从上一个成功位置重试。
+        console.error(`[DreamLoop] 本批处理失败 (${fragments.length} 碎片)，结束本轮，下次从上一成功位置重试: ${error.message}`);
         this.eventLogger.batchEnd(batchCount, 0, 0);
-        // LLM 持续失败（如超时/400）时跳过整批，避免死循环消耗资源
-        // 策略：更新 checkpoint 推进 cursor，让下一轮从下一批开始
-        if (lastFragment) {
-          lastProcessedTimestamp = lastFragment.timestamp;
-          this.checkpointStore.save({
-            lastProcessedTimestamp,
-            lastProcessedId: lastFragment.id,
-            batchCount,
-            totalProcessed,
-            startedAt: Date.now(),
-            updatedAt: Date.now()
-          });
-          console.log(`[DreamLoop] 本批失败已跳过，推进 cursor 至 ${lastFragment.timestamp}`);
-        }
+        abortedEarly = true;
+        break;
       }
 
       console.log(`[DreamLoop] 本批完成，等待 ${((this.config.batchIntervalMs ?? 3000) / 1000)} 秒后继续下一批...`);
@@ -581,6 +585,17 @@ export class DreamLoop {
         for (const fid of (m.sourceFragments || [])) {
           promotedFragmentIds.add(fid);
         }
+      }
+      // L3 归档记忆同样是这些碎片的下游产物：只看 L2 会把已归档记忆的来源碎片误判成无用
+      try {
+        const archived = await this.archiveStore.getAll();
+        for (const a of archived) {
+          for (const fid of (a.sourceFragments || [])) {
+            promotedFragmentIds.add(fid);
+          }
+        }
+      } catch (e: any) {
+        console.warn(`[DreamLoop] 读取 L3 失败，TTL 豁免本轮只覆盖 L2: ${e.message}`);
       }
 
       // 批量获取信号统计（替代循环内单次查询）
