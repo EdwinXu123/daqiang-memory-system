@@ -16,7 +16,6 @@
 import { LanceDBClient } from "./data/lancedb";
 import { FragmentStore } from "./data/fragments";
 import { FragmentSignalStore } from "./data/fragment-signals";
-import { SessionSummaryStore } from "./data/session-summary";
 import { MemoryStore } from "./data/memory-store";
 import { ArchiveStore } from "./data/archive";
 import { MemoryMDStore } from "./data/memory-md";
@@ -28,7 +27,6 @@ import { HybridRetrieval, MemoryWithSummary } from "./retrieval/hybrid";
 import { TraceableHybridRetrieval } from "./retrieval/traceable-retrieval";
 import { MMRReranker } from "./retrieval/rerank";
 import { DreamLoop } from "./dreaming/dreamloop";
-import { SessionSummarizer } from "./summarization/session-summarizer";
 import { DreamingService } from "./dreaming/consolidate";
 import { DreamEventLogger } from "./utils/event-logger";
 import { SynapsePruner } from "./dreaming/pruner";
@@ -155,11 +153,9 @@ export class MemorySystem {
   private retrieval: TraceableHybridRetrieval;  // 使用带 trace 的版本
   private reranker: MMRReranker;
   private signalStore: FragmentSignalStore;
-  private sessionSummaryStore: SessionSummaryStore;
   private profileStore: ProfileStore;
   private eventStore: EventStore;
   private eventExtractor: any; // EventExtractor - lazy loaded to avoid circular deps
-  private sessionSummarizer: SessionSummarizer;
   private llmClient: OpenClawLLM;
   private dreamLoop: DreamLoop;
   private cronScheduler: CronScheduler;
@@ -194,7 +190,6 @@ export class MemorySystem {
     });
     this.archives = new ArchiveStore(this.db);  // Layer 3 使用 LanceDB
     this.signalStore = new FragmentSignalStore(this.db);  // 碎片召回信号表
-    this.sessionSummaryStore = new SessionSummaryStore(this.db);  // 会话摘要表
 
     // 用户画像
     this.profileStore = new ProfileStore(this.db);
@@ -266,7 +261,6 @@ export class MemorySystem {
     );
 
     // 5.5 初始化会话摘要器（llmClient 已在上面赋值）
-    this.sessionSummarizer = new SessionSummarizer(llm);
 
     // 6. 初始化定时调度器
     this.cronScheduler = new CronScheduler({}, async (job) => {
@@ -889,60 +883,6 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
   /** 获取 DreamLoop（用于外部访问事件日志器） */
   getDreamLoop(): DreamLoop {
     return this.dreamLoop;
-  }
-
-  /**
-   * 生成会话摘要（供 hook 在 session 结束时调用）
-   * @param messages session 消息列表
-   * @param sessionId 关联的 session ID
-   * @param durationSecs 对话时长（秒）
-   * @param startAt 开始时间戳
-   */
-  async generateSessionSummary(
-    messages: Array<{ role: string; text: string; timestamp?: number }>,
-    sessionId: string,
-    durationSecs: number,
-    startAt: number
-  ): Promise<{ summary: string; topics: string[]; isImportant: boolean } | null> {
-    const result = await this.sessionSummarizer.summarize(messages, sessionId, durationSecs, startAt);
-    if (!result) return null;
-
-    // 尝试生成 embedding
-    let embedding: number[] | undefined;
-    try {
-      const emb = await this.embedding.embed(result.summary);
-      embedding = emb;
-    } catch {
-      // embedding 失败不影响摘要本身
-    }
-
-    // 存储到 session_summaries 表
-    await this.sessionSummaryStore.add(
-      {
-        content: result.summary,
-        sessionId,
-        messageCount: messages.length,
-        durationSecs,
-        startAt,
-        endAt: startAt + durationSecs * 1000,
-        topics: result.topics,
-        isImportant: result.isImportant,
-      },
-      embedding
-    );
-
-    return {
-      summary: result.summary,
-      topics: result.topics,
-      isImportant: result.isImportant,
-    };
-  }
-
-  /**
-   * 获取会话摘要统计
-   */
-  async getSessionSummaryStats(): Promise<{ totalCount: number }> {
-    return this.sessionSummaryStore.getStats();
   }
 
   async close(): Promise<void> {

@@ -15,7 +15,6 @@ export const OPTIMIZE_TABLES = [
   "refined_memory",
   "archived_memory",
   "fragment_signals",
-  "session_summaries",
   "profiles",
   "events",
   "resources",

@@ -68,7 +68,6 @@ export class LanceDBClient {
     await this.initMemoryTable();
     await this.initArchiveTable();
     await this.initSignalsTable();
-    await this.initSessionSummariesTable();
     await this.initProfilesTable();
     await this.initEventsTable();
     await this.initResourceTable();  // 新增
@@ -78,7 +77,6 @@ export class LanceDBClient {
     await this.createFtsIndex("raw_fragments", "content");
     await this.createFtsIndex("refined_memory", "content");
     await this.createFtsIndex("archived_memory", "content");
-    await this.createFtsIndex("session_summaries", "content");
     await this.createFtsIndex("resources", "content");   // 新增
     await this.createFtsIndex("skills", "content");      // 新增
 
@@ -396,53 +394,6 @@ export class LanceDBClient {
   }
 
   /**
-   * 初始化会话摘要表
-   */
-  private async initSessionSummariesTable(): Promise<void> {
-    const tableName = "session_summaries";
-
-    try {
-      this.tables.set(tableName, await this.conn!.openTable(tableName));
-      console.log(`[LanceDB] Opened existing table: ${tableName}`);
-    } catch {
-      console.log(`[LanceDB] Creating table: ${tableName}`);
-      const summarySchema = new Schema([
-        new Field("id", new Utf8(), false),
-        new Field("content", new Utf8(), false),
-        new Field("embedding", new FixedSizeList(1024, new Field("item", new Float32(), false)), false),
-        new Field("sessionId", new Utf8(), false),
-        new Field("messageCount", new Int64(), false),
-        new Field("durationSecs", new Int64(), false),
-        new Field("startAt", new Int64(), false),
-        new Field("endAt", new Int64(), false),
-        new Field("topics", new List(new Field("item", new Utf8(), true)), false),
-        new Field("isImportant", new Bool(), false),
-        new Field("createdAt", new Int64(), false),
-      ]);
-      const dummyData = [
-        {
-          id: "00000000-0000-0000-0000-000000000000",
-          content: " ",
-          embedding: Array(1024).fill(0),
-          sessionId: " ",
-          messageCount: BigInt(0),
-          durationSecs: BigInt(0),
-          startAt: BigInt(0),
-          endAt: BigInt(0),
-          topics: ["x"],
-          isImportant: false,
-          createdAt: BigInt(0),
-        },
-      ];
-      const table = await this.createTableWithSchema(tableName, summarySchema, dummyData);
-      this.tables.set(tableName, table);
-      console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
-    }
-
-    await this.createVectorIndex(tableName, "embedding");
-  }
-
-  /**
    * 连接为空时自动重连。
    * 背景（2026-10-24）：close() 会把 conn 置 null，而某些调用方（如 OpenClaw hook
    * 生成会话摘要后调 ms.close()）会对共享单例误用 close()，导致之后所有表访问
@@ -505,14 +456,6 @@ export class LanceDBClient {
   async getSignalsTable(): Promise<Table> {
     await this.ensureConnected();
     return await this.conn!.openTable("fragment_signals");
-  }
-
-  /**
-   * 获取会话摘要表
-   */
-  async getSessionSummariesTable(): Promise<Table> {
-    await this.ensureConnected();
-    return await this.conn!.openTable("session_summaries");
   }
 
   /**

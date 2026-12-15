@@ -28,7 +28,6 @@ export { Memory, AddMemoryOptions } from "./data/memory";
 export { MemoryStore } from "./data/memory-store";
 export { FragmentStore, Fragment, AddFragmentOptions } from "./data/fragments";
 export { FragmentSignalStore, FragmentSignal, AddSignalOptions } from "./data/fragment-signals";
-export { SessionSummaryStore, SessionSummary, AddSessionSummaryOptions } from "./data/session-summary";
 export { ArchiveStore, ArchivedMemory, AddArchiveOptions } from "./data/archive";
 export { MemoryMDStore, HotMemory, MemoryMDConfig, createMemoryMDStore } from "./data/memory-md";
 
@@ -48,7 +47,6 @@ export { DREAM_PROMPTS } from "./dreaming/prompts";
 export { LLMClient, OpenClawLLM, createLLMClient } from "./dreaming/llm";
 
 // 摘要层
-export { SessionSummarizer, SummaryResult } from "./summarization/session-summarizer";
 
 // 配置
 export { Config, loadConfig, getConfig } from "./config";
