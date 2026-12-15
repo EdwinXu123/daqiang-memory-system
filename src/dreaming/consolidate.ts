@@ -219,7 +219,12 @@ export class DreamingService {
         tags: e.tags || [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        sourceFragments: fragments.map(f => f.id).slice(0, 10)
+        sourceFragments: (
+          e.sourceIds && e.sourceIds.length > 0
+            ? e.sourceIds
+            // 模型没给来源时，退化成「本批全部碎片」而不是随便取前 10 个
+            : fragments.map(f => f.id)
+        ).slice(0, 10)
       });
     }
 
@@ -615,8 +620,9 @@ export class DreamingService {
         let inferredSourceIds: string[] = [];
         if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
           inferredSourceIds = e.sourceIds;
-        } else if (sourceIds.length > 0) {
-          inferredSourceIds = sourceIds.length > i ? [sourceIds[i]] : [];
+        } else if (sourceIds.length === entries.length) {
+          // 只有条数一一对应时按下标分配才说得通；条数不同时宁可为空，也不要张冠李戴
+          inferredSourceIds = [sourceIds[i]];
         }
         return {
           content: e.content || "",
@@ -635,7 +641,7 @@ export class DreamingService {
         ...e,
         sourceIds: e.sourceIds && e.sourceIds.length > 0
           ? e.sourceIds
-          : (sourceIds.length > i ? [sourceIds[i]] : []),
+          : (sourceIds.length === salvaged.length ? [sourceIds[i]] : []),
       }));
       return this.filterValidEntries(withSources);
     }
