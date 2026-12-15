@@ -28,6 +28,21 @@ import type { Connection, Table } from "@lancedb/lancedb";
 export type LanceDBAnyTable = any;
 export type LanceDBAnyConnection = any;
 
+/**
+ * 判断 openTable 的失败是不是「表不存在」。
+ * 不能把所有异常都当成表不存在：那样真出错时会走到建表分支，
+ * 建表又因为同名表已存在而失败，真正的错误信息被埋掉。
+ */
+export function isTableNotFound(error: unknown): boolean {
+  const msg = String((error as Error)?.message ?? error).toLowerCase();
+  return (
+    msg.includes("not found") ||
+    msg.includes("does not exist") ||
+    msg.includes("no such table") ||
+    msg.includes("table_not_found")
+  );
+}
+
 export interface LanceDBConfig {
   /** 数据库路径 */
   dbPath: string;
@@ -219,7 +234,8 @@ export class LanceDBClient {
     let existingTable: Table | null = null;
     try {
       existingTable = await this.conn!.openTable(tableName);
-    } catch {
+    } catch (e) {
+      if (!isTableNotFound(e)) throw e;
       existingTable = null;
     }
 
@@ -295,7 +311,8 @@ export class LanceDBClient {
     try {
       this.tables.set(tableName, await this.conn!.openTable(tableName));
       console.log(`[LanceDB] Opened existing table: ${tableName}`);
-    } catch {
+    } catch (e) {
+      if (!isTableNotFound(e)) throw e;
       console.log(`[LanceDB] Creating table: ${tableName}`);
       const archiveSchema = new Schema([
         new Field("id", new Utf8(), false),
@@ -343,7 +360,8 @@ export class LanceDBClient {
     try {
       this.tables.set(tableName, await this.conn!.openTable(tableName));
       console.log(`[LanceDB] Opened existing table: ${tableName}`);
-    } catch {
+    } catch (e) {
+      if (!isTableNotFound(e)) throw e;
       console.log(`[LanceDB] Creating table: ${tableName}`);
       const signalsSchema = new Schema([
         new Field("id", new Utf8(), false),
@@ -536,7 +554,8 @@ export class LanceDBClient {
     try {
       this.tables.set(tableName, await this.conn!.openTable(tableName));
       console.log(`[LanceDB] Opened existing table: ${tableName}`);
-    } catch {
+    } catch (e) {
+      if (!isTableNotFound(e)) throw e;
       console.log(`[LanceDB] Creating table: ${tableName}`);
       const { makeArrowTable } = await import("@lancedb/lancedb");
       const schema = new Schema([
@@ -671,7 +690,8 @@ export class LanceDBClient {
     try {
       this.tables.set(tableName, await this.conn!.openTable(tableName));
       console.log(`[LanceDB] Opened existing table: ${tableName}`);
-    } catch {
+    } catch (e) {
+      if (!isTableNotFound(e)) throw e;
       console.log(`[LanceDB] Creating table: ${tableName}`);
       const { makeArrowTable } = await import("@lancedb/lancedb");
       const schema = this.buildResourceSchema();
@@ -732,7 +752,8 @@ export class LanceDBClient {
     try {
       this.tables.set(tableName, await this.conn!.openTable(tableName));
       console.log(`[LanceDB] Opened existing table: ${tableName}`);
-    } catch {
+    } catch (e) {
+      if (!isTableNotFound(e)) throw e;
       console.log(`[LanceDB] Creating table: ${tableName}`);
       const { makeArrowTable } = await import("@lancedb/lancedb");
       const schema = this.buildSkillSchema();
