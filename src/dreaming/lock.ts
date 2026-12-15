@@ -41,7 +41,45 @@ function isLockStale(lockFilePath: string, ttlMs: number): boolean {
   }
 }
 
-export function acquireDreamLock(lockFilePath: string, pid: number = process.pid, ttlMs: number = DEFAULT_LOCK_TTL_MS): boolean {
+/**
+ * 原子地抢走过期锁。
+ * rename 是原子操作：多个进程同时判定「锁过期」时，只有一个能 rename 成功。
+ * 抢到后还要核对内容仍是刚才判断过的那把锁，避免误删别人刚建的新锁。
+ */
+function stealStaleLock(lockFilePath: string, expected: DreamLockPayload | null): boolean {
+  const tmpPath = `${lockFilePath}.stale.${process.pid}.${Date.now()}`;
+  try {
+    fs.renameSync(lockFilePath, tmpPath);
+  } catch {
+    return false; // 别人先抢走了，或锁已经不存在
+  }
+
+  const got = parseLockPayload(tmpPath);
+  const sameLock =
+    expected === null
+      ? got === null
+      : got !== null && got.pid === expected.pid && got.startedAt === expected.startedAt;
+
+  if (!sameLock) {
+    // 抢到的不是我们判断过的那把（期间被人释放又重新获取）：尽量原样放回
+    try {
+      if (!fs.existsSync(lockFilePath)) fs.renameSync(tmpPath, lockFilePath);
+      else fs.unlinkSync(tmpPath);
+    } catch {
+      // 放不回去也不影响正确性：当前锁文件里是一把有效的锁
+    }
+    return false;
+  }
+
+  try {
+    fs.unlinkSync(tmpPath);
+  } catch {
+    // 删不掉也不阻塞，tmp 文件无副作用
+  }
+  return true;
+}
+
+export function acquireDreamLock(lockFilePath: string, pid: number = process.pid, ttlMs: number = DEFAULT_LOCK_TTL_MS, retried: boolean = false): boolean {
   try {
     const dir = path.dirname(lockFilePath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -57,21 +95,26 @@ export function acquireDreamLock(lockFilePath: string, pid: number = process.pid
     // 2. 原进程还存在，但锁文件 mtime 超过 ttl（进程卡死超过阈值）
     const processGone = !existing || !isProcessAlive(existing.pid);
     const lockExpired = isLockStale(lockFilePath, ttlMs);
-    if (processGone || lockExpired) {
-      try {
-        fs.unlinkSync(lockFilePath);
-        console.log(`[Lock] 清理过期锁: processGone=${processGone}, lockExpired=${lockExpired}`);
-      } catch {
-        return false;
-      }
-      return acquireDreamLock(lockFilePath, pid, ttlMs);
-    }
-    return false;
+    if (!processGone && !lockExpired) return false;
+
+    if (!stealStaleLock(lockFilePath, existing)) return false;
+    console.log(`[Lock] 清理过期锁: processGone=${processGone}, lockExpired=${lockExpired}`);
+    // 只重试一次：抢到过期锁后又失败，说明有别人同时在抢，交给下一轮
+    return retried ? false : acquireDreamLock(lockFilePath, pid, ttlMs, true);
   }
 }
 
-export function releaseDreamLock(lockFilePath: string): void {
+/**
+ * 释放锁。带属主校验：不是自己建的锁不动，避免把正在跑的另一轮做梦的锁删掉。
+ */
+export function releaseDreamLock(lockFilePath: string, pid: number = process.pid): void {
   try {
+    const payload = parseLockPayload(lockFilePath);
+    if (payload && payload.pid !== pid) {
+      console.warn(`[Lock] 跳过释放：锁属于 pid ${payload.pid}，当前 pid ${pid}`);
+      return;
+    }
+    // payload 为 null（文件损坏/空）时按原行为清理，否则坏锁会一直卡住做梦
     if (fs.existsSync(lockFilePath)) {
       fs.unlinkSync(lockFilePath);
     }
