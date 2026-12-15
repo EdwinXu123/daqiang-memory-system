@@ -279,6 +279,13 @@ export class FragmentStore {
     return await (table as unknown as LanceTable).countRows();
   }
 
+  /** 全部碎片 id（供断链引用统计；只投影 id 列，不读 embedding） */
+  async getAllIds(): Promise<Set<string>> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const rows = await table.query().select(["id"]).toArray();
+    return new Set(rows.map((r: Record<string, unknown>) => String(r.id)));
+  }
+
   async search(queryEmbedding: number[], limit: number = 10): Promise<Fragment[]> {
     const table = this.toTable(await this.db.getFragmentsTable());
     try {

@@ -187,7 +187,8 @@ Memory System CLI
 碎片: ${stats.fragmentCount}
 记忆: ${stats.memoryCount} (${stats.memoryLines} 行)
 归档: ${stats.archiveCount}
-需要做梦: ${stats.shouldDream}
+需要做梦: ${stats.shouldDream}${stats.danglingSourceRefs ? `
+断链引用: ${stats.danglingSourceRefs}（L2 指向已删除的碎片，只影响溯源）` : ''}
 `);
     } else {
       console.error(`未知命令: ${command}`);

@@ -249,6 +249,13 @@ export class MemoryStore {
     return this.parseMemories(results);
   }
 
+  /** 所有 sourceFragments 的 id 平铺（只投影该列，不读 embedding） */
+  async getAllSourceFragmentIds(): Promise<string[]> {
+    const table = await this.db.getMemoryTable();
+    const rows = await ((table as any)).query().select(["sourceFragments"]).toArray();
+    return rows.flatMap((r: any) => this.parseSourceFragments(r.sourceFragments));
+  }
+
   async getById(id: string): Promise<Memory | null> {
     const table = await this.db.getMemoryTable();
     const safeId = this.escapeString(id);

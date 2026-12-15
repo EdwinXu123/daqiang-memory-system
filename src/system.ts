@@ -44,6 +44,8 @@ export interface MemorySystemStats {
   memoryLines: number;
   archiveCount: number;
   shouldDream: boolean;
+  /** L2 的 sourceFragments 里指向已不存在的 L4 碎片的引用数（只影响溯源，不影响检索） */
+  danglingSourceRefs?: number;
 }
 
 export interface MemorySystemOptions {
@@ -738,12 +740,27 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
       // 用 LanceDB COUNT 而非全量加载，避免 L2 记忆多了卡死
       const archiveCount = await this.archives.count();
 
+      // 断链引用：L2 的 sourceFragments 指向已被删除的 L4 碎片。
+      // 只做统计（溯源会查不到原文），不自动清理：LanceDB 改不了数组列，
+      // 清理必须 delete + add，会换 id、有丢数据风险，不值得。
+      let danglingSourceRefs = 0;
+      try {
+        const [fragmentIds, sourceIds] = await Promise.all([
+          this.fragments.getAllIds(),
+          this.memories.getAllSourceFragmentIds(),
+        ]);
+        danglingSourceRefs = sourceIds.filter(id => !fragmentIds.has(id)).length;
+      } catch (e) {
+        console.warn("[MemorySystem] 断链引用统计失败:", (e as Error).message);
+      }
+
       return {
         fragmentCount: await this.fragments.count(),
         memoryCount,
         memoryLines: memoryCount * 3, // 近似估算（实际行数差异不大）
         archiveCount,
-        shouldDream: await this.dreamLoop.shouldTrigger()
+        shouldDream: await this.dreamLoop.shouldTrigger(),
+        danglingSourceRefs
       };
     } catch (error) {
       console.error("[MemorySystem] getStats failed:", error);
