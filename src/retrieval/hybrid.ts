@@ -101,8 +101,10 @@ export class HybridRetrieval {
 
     const mainResults = await this.searchMainLayers(rewritten.rewritten, queryEmbedding, opts);
 
+    // 按类型过滤时 L4 兜底不能参与：碎片没有 type 字段，混进来就是错类型的结果
+    const typeFilter = this.typeFilterOf(opts);
     let fallbackResults: MemoryWithSummary[] = [];
-    if (this.fragmentStore) {
+    if (this.fragmentStore && !typeFilter) {
       fallbackResults = await this.searchLayer4Fallback(rewritten.rewritten, queryEmbedding, opts.limit!);
     }
 
@@ -131,6 +133,13 @@ export class HybridRetrieval {
   }
 
   /**
+   * 归一化 target_type：'all'/未指定 → null
+   */
+  private typeFilterOf(opts: RetrievalOptions): string | null {
+    return opts.target_type && opts.target_type !== 'all' ? opts.target_type : null;
+  }
+
+  /**
    * 主力检索：Layer 1 + Layer 2 + Layer 3
    */
   private async searchMainLayers(
@@ -141,7 +150,8 @@ export class HybridRetrieval {
     const layer2and3 = await this.searchLayer2And3(query, queryEmbedding, opts);
 
     let layer1Results: Memory[] = [];
-    if (opts.useLayer1 && this.bm25Layer1) {
+    // L1 段落（MEMORY.md）没有 type 字段，按类型过滤时只能跳过，否则会把错类型的结果混进来
+    if (opts.useLayer1 && this.bm25Layer1 && !this.typeFilterOf(opts)) {
       layer1Results = await this.searchLayer1(query, opts.limit!);
     }
 
@@ -273,7 +283,8 @@ export class HybridRetrieval {
     }
 
     // === Layer 3 检索（向量 + FTS，ArchiveStore.search 已封装） ===
-    if (opts.useLayer3) {
+    // 归档表里没有 type 字段，按类型过滤时不检索 L3（宁可少召回，也不返回错类型）
+    if (opts.useLayer3 && !this.typeFilterOf(opts)) {
       const layer3Results = await this.archiveStore.search(
         queryEmbedding,
         query,
