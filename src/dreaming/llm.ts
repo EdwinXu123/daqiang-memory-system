@@ -10,8 +10,8 @@ import * as http from "http";
 import * as https from 'https';
 import * as dotenv from "dotenv";
 
-// 日志文件路径（data 目录下，每日轮转）
-const DATA_DIR = path.join(__dirname, "..", "..", "data");
+// 日志文件路径（data 目录下，每日轮转）；LLM_LOG_DIR 可覆盖，测试时指向临时目录
+const DATA_DIR = process.env.LLM_LOG_DIR || path.join(__dirname, "..", "..", "data");
 const CSV_HEADER = "timestamp,model,operation,prompt_len,status,duration_ms,error\n";
 const RETAIN_DAYS = 7;  // 保留 7 天
 
@@ -264,13 +264,19 @@ export class OpenClawLLM implements LLMClient {
   /**
    * 实际执行 HTTP 请求
    */
-  private async doRequest(model: string, baseURL: string, apiKey: string, apiType: string, prompt: string, operation = "unknown"): Promise<string> {
+  private async doRequest(model: string, baseURL: string, apiKey: string | undefined, apiType: string, prompt: string, operation = "unknown"): Promise<string> {
     let body: Record<string, any>;
     let headers: Record<string, string> = { "Content-Type": "application/json" };
 
+    // 输出上限可配：默认值按「一批碎片的 JSON 摘要」估，2000 不够时会静默截断
+    const maxTokens = (() => {
+      const raw = Number.parseInt(process.env.DREAM_LLM_MAX_TOKENS ?? "", 10);
+      return Number.isFinite(raw) && raw > 0 ? raw : 4000;
+    })();
+
     if (apiType === "anthropic-messages") {
       const modelId = model.includes("/") ? model.split("/")[1] : model;
-      body = { model: modelId, messages: [{ role: "user", content: prompt }], max_tokens: 2000 };
+      body = { model: modelId, messages: [{ role: "user", content: prompt }], max_tokens: maxTokens };
       if (apiKey) headers["x-api-key"] = apiKey;
     } else {
       body = {
@@ -280,7 +286,7 @@ export class OpenClawLLM implements LLMClient {
           { role: "user", content: prompt }
         ],
         temperature: 0.7,
-        max_tokens: 2000
+        max_tokens: maxTokens
       };
       if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
     }
@@ -331,6 +337,14 @@ export class OpenClawLLM implements LLMClient {
     });
 
     const parsed = JSON.parse(responseData);
+    // 被 max_tokens 截断时必须报错：截断的 JSON 解析出来是残缺的，静默继续会丢记忆
+    const truncated =
+      apiType === "anthropic-messages"
+        ? parsed.stop_reason === "max_tokens"
+        : parsed.choices?.[0]?.finish_reason === "length";
+    if (truncated) {
+      throw new Error(`LLM 输出被 max_tokens 截断（finish_reason=length），本轮结果不完整`);
+    }
     return apiType === "anthropic-messages"
       ? parsed.content?.[0]?.text || ""
       : parsed.choices?.[0]?.message?.content || parsed.content || "";
