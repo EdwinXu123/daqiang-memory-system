@@ -340,8 +340,8 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 
 **仍未修**（不是遗忘，是排在后面）：
 
-- L3 / L4 仍用 LanceDB 原生 FTS → 中文召回同样差（L3 目前为空，L4 只是兜底）。
-- SkillExtractor 仍未接入任何自动流程（已在注释里写明）。
-- `MemorySystem` 没有 `generateSessionSummary`，hook 的会话摘要路径永远是跳过。
+- SkillExtractor 已被彻底删除（大哥确认不要这个功能）；skills 表与 SkillStore 还在（检索的 target_type=skill 仍用它）。
+- L3 / L4 仍用 LanceDB 原生 FTS → 中文召回同样差（L3 目前为空，L4 只是兜底）。有数据再说。
+- hook 里的会话摘要逻辑已删除（`MemorySystem` 没有 `generateSessionSummary`，大哥确认不做）。
 - hook 进程里的 MemorySystem 单例从不 close（刻意如此，见 `f6a6b0a`）。
 
