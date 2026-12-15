@@ -1,0 +1,385 @@
+/**
+ * 原始碎片管理 - Layer 4
+ *
+ * 特点：
+ * - 存储完整对话轮次
+ * - 永不删除（只增不减）
+ * - 向量化用于检索
+ */
+
+import type { LanceDBClient } from "./lancedb";
+import { escapeString, parseEmbedding, parseTags } from "./db-utils";
+import { SafetyModule } from "../utils/safety";
+import { makeArrowTable } from "@lancedb/lancedb";
+import { Schema, Field, FixedSizeList, Float32, Utf8, Int64, List, Bool } from "apache-arrow";
+
+const safety = new SafetyModule();
+export interface Fragment {
+  id: string;
+  content: string;
+  embedding: number[];
+  sessionId: string;
+  from: string;
+  timestamp: number;
+  tags: string[];
+  isDreamed: boolean;
+  isFailed: boolean;
+  agent: string;
+  isExpired: boolean;
+}
+
+export interface AddFragmentOptions {
+  content: string;
+  id?: string;
+  embedding: number[];
+  sessionId: string;
+  from: string;
+  tags?: string[];
+  timestamp?: number;
+  agent?: string;
+}
+
+/** LanceDB 表操作接口（类型安全封装） */
+interface LanceTableOps {
+  query(): LanceQueryOps;
+  vectorSearch(vector: Float32Array | number[]): LanceVectorSearchOps;
+  search(query: string, indexType: string, columns: string[]): LanceFtsSearchOps;
+  update(input: { where: string; values: Record<string, unknown> }): Promise<void>;
+  delete(where: string): Promise<number>;
+  add(data: unknown): Promise<{ count: number }>;
+  countRows(): Promise<number>;
+}
+
+interface LanceQueryOps {
+  where(filter: string): LanceQueryOps;
+  limit(n: number): LanceQueryOps;
+  select(columns: string[]): LanceQueryOps;
+  toArray(): Promise<Record<string, unknown>[]>;
+}
+
+interface LanceVectorSearchOps {
+  limit(n: number): LanceFtsSearchOps;
+  toArray(): Promise<Record<string, unknown>[]>;
+}
+
+interface LanceFtsSearchOps {
+  limit(n: number): LanceFtsSearchOps;
+  toArray(): Promise<Record<string, unknown>[]>;
+}
+
+/** LanceDB Table 的类型桥接 */
+type LanceTable = LanceTableOps & Record<string, unknown>;
+
+export class FragmentStore {
+  private cache: { fragments: Fragment[]; timestamp: number } | null = null;
+  private readonly CACHE_TTL_MS = 10000;
+
+  constructor(private db: LanceDBClient) {}
+
+  private escapeString = escapeString;
+
+  private toTable(obj: unknown): LanceTable {
+    return obj as LanceTable;
+  }
+
+  async add(options: AddFragmentOptions): Promise<string> {
+    const id = options.id ?? crypto.randomUUID();
+    const embedding = options.embedding
+      ? new Float32Array([...options.embedding.slice(0, 1024), ...new Array(1024 - Math.min(options.embedding.length, 1024)).fill(0)])
+      : new Float32Array(1024);
+
+    const fragSchema = new Schema([
+      new Field("id", new Utf8(), false),
+      new Field("content", new Utf8(), false),
+      new Field("embedding", new FixedSizeList(1024, new Field("item", new Float32(), false)), false),
+      new Field("sessionId", new Utf8(), false),
+      new Field("from", new Utf8(), false),
+      new Field("timestamp", new Int64(), false),
+      new Field("tags", new List(new Field("item", new Utf8(), true)), false),
+      new Field("is_dreamed", new Bool(), false),
+      new Field("is_failed", new Bool(), false),
+      new Field("agent", new Utf8(), false),
+      new Field("is_expired", new Bool(), false),
+    ]);
+
+    const arrowTbl = makeArrowTable([{
+      id,
+      content: safety.sanitizeContent(options.content).value,
+      embedding,
+      sessionId: options.sessionId,
+      from: options.from,
+      timestamp: BigInt(options.timestamp ?? Date.now()),
+      tags: options.tags ?? [],
+      is_dreamed: false,
+      is_failed: false,
+      agent: options.agent ?? "unknown",
+      is_expired: false
+    }], { schema: fragSchema });
+
+    const table = this.toTable(await this.db.getFragmentsTable());
+    await table.add(arrowTbl);
+    this.cache = null;
+    return id;
+  }
+
+  async addBatch(fragments: AddFragmentOptions[]): Promise<string[]> {
+    const ids: string[] = [];
+    const entries = fragments.map(options => ({
+      id: crypto.randomUUID(),
+      content: safety.sanitizeContent(options.content).value,
+      embedding: options.embedding,
+      sessionId: options.sessionId,
+      from: options.from,
+      timestamp: BigInt(options.timestamp ?? Date.now()),
+      tags: options.tags ?? [],
+      is_dreamed: false,
+      is_failed: false,
+      agent: options.agent ?? "unknown",
+      is_expired: false,
+    }));
+
+    if (entries.length > 0) {
+      const fragSchema = new Schema([
+        new Field("id", new Utf8(), false),
+        new Field("content", new Utf8(), false),
+        new Field("embedding", new FixedSizeList(1024, new Field("item", new Float32(), false)), false),
+        new Field("sessionId", new Utf8(), false),
+        new Field("from", new Utf8(), false),
+        new Field("timestamp", new Int64(), false),
+        new Field("tags", new List(new Field("item", new Utf8(), true)), false),
+        new Field("is_dreamed", new Bool(), false),
+        new Field("is_failed", new Bool(), false),
+        new Field("agent", new Utf8(), false),
+        new Field("is_expired", new Bool(), false),
+      ]);
+      const arrowTbl = makeArrowTable(entries, { schema: fragSchema });
+      const table = this.toTable(await this.db.getFragmentsTable());
+      await table.add(arrowTbl);
+      ids.push(...entries.map(e => e.id));
+    }
+    this.cache = null;
+    return ids;
+  }
+
+  async getUndreamed(
+    limit: number = 200,
+    cursorTimestamp?: number,
+    oldestFirst: boolean = true,
+    cursorDirection: "before" | "after" = "before"
+  ): Promise<Fragment[]> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    let filter = "is_dreamed = false AND is_failed = false AND is_expired = false";
+    if (cursorTimestamp !== undefined) {
+      filter += cursorDirection === "after"
+        ? ` AND timestamp > ${cursorTimestamp}`
+        : ` AND timestamp <= ${cursorTimestamp}`;
+    }
+    const results = await table.query().where(filter).toArray();
+    const truncated = limit > 0 ? results.slice(0, limit) : results;
+    const fragments = this.parseFragments(truncated);
+    fragments.sort((a, b) => oldestFirst ? a.timestamp - b.timestamp : b.timestamp - a.timestamp);
+    return fragments;
+  }
+
+  async getUndreamedCount(): Promise<number> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const raw = await table.query().where("is_dreamed = false AND is_failed = false AND is_expired = false").toArray();
+    return raw.length;
+  }
+
+  async getFailedCount(): Promise<number> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const raw = await table.query().where("is_failed = true").toArray();
+    return raw.length;
+  }
+
+  async resetDreamTags(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const table = this.toTable(await this.db.getFragmentsTable());
+    try {
+      const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+      await table.update({ where: whereClause, values: { is_dreamed: false, is_failed: false } });
+    } catch (e: any) {
+      console.error(`[FragmentStore] resetDreamTags batch update failed:`, (e as Error).message);
+      throw e;
+    }
+    this.cache = null;
+  }
+
+  async markDreamed(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+    await table.update({ where: whereClause, values: { is_dreamed: true } });
+    console.log(`[FragmentStore] markDreamed: ${ids.length} rows updated`);
+    this.cache = null;
+  }
+
+  async markFailed(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+    await table.update({ where: whereClause, values: { is_failed: true } });
+    console.log(`[FragmentStore] markFailed: ${ids.length} rows updated`);
+    this.cache = null;
+  }
+
+  async getAll(): Promise<Fragment[]> {
+    const now = Date.now();
+    if (this.cache && (now - this.cache.timestamp) < this.CACHE_TTL_MS) {
+      return this.cache.fragments;
+    }
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const rawResults = await table.query().where('true').toArray();
+    const fragments = this.parseFragments(rawResults);
+    this.cache = { fragments, timestamp: now };
+    return fragments;
+  }
+
+  async getById(id: string): Promise<Fragment | null> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const results = await table.query().where(`id = '${id}'`).toArray();
+    const fragments = this.parseFragments(results);
+    return fragments.length > 0 ? fragments[0] : null;
+  }
+
+  async getBySessionId(sessionId: string): Promise<Fragment[]> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const results = await table.query().where(`sessionId = '${this.escapeString(sessionId)}'`).toArray();
+    return this.parseFragments(results);
+  }
+
+  async count(): Promise<number> {
+    const table = await this.db.getFragmentsTable();
+    return await (table as unknown as LanceTable).countRows();
+  }
+
+  async search(queryEmbedding: number[], limit: number = 10): Promise<Fragment[]> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    try {
+      const results = await table.vectorSearch(queryEmbedding).limit(limit).toArray();
+      return this.parseFragments(results);
+    } catch (error: any) {
+      console.warn(`[FragmentStore] Vector search failed: ${(error as Error).message}`);
+      return [];
+    }
+  }
+
+  async searchByKeywords(keywords: string[], limit: number = 10): Promise<Fragment[]> {
+    if (keywords.length === 0) return [];
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const conditions = keywords.map(k => `content LIKE '%${k.replace(/'/g, "''")}%'`).join(' OR ');
+    const MAX_FETCH = 500;
+    const results = await table.query().where(conditions).limit(MAX_FETCH).toArray();
+    const fragments = this.parseFragments(results);
+    fragments.sort((a, b) => {
+      const countA = keywords.filter(k => a.content.includes(k)).length;
+      const countB = keywords.filter(k => b.content.includes(k)).length;
+      if (countB !== countA) return countB - countA;
+      const hasQuoteA = a.content.includes('>') ? 10 : 0;
+      const hasQuoteB = b.content.includes('>') ? 10 : 0;
+      if (hasQuoteB !== hasQuoteA) return hasQuoteB - hasQuoteA;
+      return b.timestamp - a.timestamp;
+    });
+    return fragments.slice(0, limit);
+  }
+
+  async searchHybrid(
+    queryEmbedding: number[],
+    queryText: string,
+    limit: number = 10
+  ): Promise<Array<Fragment & { vectorScore: number; bm25Score: number }>> {
+    if (!queryText.trim()) return [];
+    const vectorResults = await this.search(queryEmbedding, limit * 2);
+    const table = this.toTable(await this.db.getFragmentsTable());
+    let ftsResults: Fragment[] = [];
+    try {
+      const raw = await table.search(queryText, 'fts', ['content']).limit(limit * 2).toArray();
+      ftsResults = this.parseFragments(raw);
+    } catch (error: any) {
+      console.warn(`[FragmentStore] FTS search failed: ${(error as Error).message}`);
+    }
+    const seen = new Set<string>();
+    const results: Array<Fragment & { vectorScore: number; bm25Score: number }> = [];
+    const vLen = vectorResults.length || 1;
+    for (let i = 0; i < vectorResults.length; i++) {
+      const f = vectorResults[i];
+      seen.add(f.id);
+      results.push({ ...f, vectorScore: 1 - (i / vLen), bm25Score: 0 });
+    }
+    const bLen = ftsResults.length || 1;
+    for (let i = 0; i < ftsResults.length; i++) {
+      const f = ftsResults[i];
+      const existing = results.find(r => r.id === f.id);
+      if (existing) {
+        existing.bm25Score = 1 - (i / bLen);
+      } else {
+        results.push({ ...f, vectorScore: 0, bm25Score: 1 - (i / bLen) });
+      }
+    }
+    return results
+      .map(r => ({ ...r, combinedScore: r.vectorScore * 0.7 + r.bm25Score * 0.3 }))
+      .sort((a, b) => b.combinedScore - a.combinedScore)
+      .slice(0, limit);
+  }
+
+  async getExpiredCandidates(ttlDays: number = 180): Promise<Fragment[]> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const cutoff = Date.now() - ttlDays * 24 * 60 * 60 * 1000;
+    const rawResults = await table.query().where("is_dreamed = true AND is_expired = false").toArray();
+    return rawResults
+      .filter((r: Record<string, unknown>) => Number(r.timestamp) < cutoff)
+      .map((r: Record<string, unknown>) => this.parseFragments([r])[0]!);
+  }
+
+  async markExpired(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const table = this.toTable(await this.db.getFragmentsTable());
+    try {
+      const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+      await table.update({ where: whereClause, values: { is_expired: true } });
+      console.log(`[FragmentStore] markExpired: ${ids.length} rows updated`);
+    } catch (e: any) {
+      console.error(`[FragmentStore] markExpired batch update failed:`, (e as Error).message);
+      throw e;
+    }
+    this.cache = null;
+  }
+
+  async deleteExpiredFragments(cleanupAgeDays: number = 90): Promise<number> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const cutoff = Date.now() - cleanupAgeDays * 24 * 60 * 60 * 1000;
+    const rawResults = await table.query().where("is_expired = true AND timestamp < " + cutoff).toArray();
+    if (rawResults.length === 0) return 0;
+    const ids = rawResults.map((r: Record<string, unknown>) => r.id as string);
+    const whereClause = `id IN (${ids.map((id: string) => `'${id}'`).join(', ')})`;
+    try {
+      await table.delete(whereClause);
+      console.log(`[FragmentStore] 物理删除 ${ids.length} 条过期碎片 (age >= ${cleanupAgeDays}天)`);
+      this.cache = null;
+      return ids.length;
+    } catch (e: any) {
+      console.error(`[FragmentStore] deleteExpiredFragments failed:`, (e as Error).message);
+      return 0;
+    }
+  }
+
+  private parseFragments(results: Record<string, unknown>[]): Fragment[] {
+    return results.map(r => ({
+      id: r.id as string,
+      content: r.content as string,
+      embedding: this.parseEmbedding(r.embedding),
+      sessionId: r.sessionId as string,
+      from: r.from as string,
+      timestamp: Number(r.timestamp),
+      tags: this.parseTags(r.tags),
+      isDreamed: (r.is_dreamed as boolean) ?? false,
+      isFailed: (r.is_failed as boolean) ?? false,
+      agent: (r.agent as string) ?? "unknown",
+      isExpired: (r.is_expired as boolean) ?? false,
+    }));
+  }
+
+  private parseEmbedding = parseEmbedding;
+  private parseTags = parseTags;
+}

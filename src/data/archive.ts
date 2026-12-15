@@ -1,0 +1,261 @@
+/**
+ * 降级归档管理 - Layer 3
+ * 
+ * 特点：
+ * - 使用 LanceDB 存储（与 Layer 2 一致）
+ * - 保留向量数据，方便全量检索
+ * - 180天后无引用才彻底删除
+ */
+
+import type { LanceDBClient } from "./lancedb";
+import { escapeString, parseEmbedding, parseSourceFragments } from "./db-utils";
+
+export interface ArchivedMemory {
+  id: string;
+  content: string;
+  embedding: number[];           // 保留向量，用于检索
+  score: number;                // 当前评分
+  reason: string;               // 降级原因
+  originalScore: number;         // 被降级前的评分
+  demotedAt: number;            // 降级时间戳
+  lastReferenced: number;       // 最后被引用时间
+  nextReviewAt: number;         // 下次审查时间（180天后）
+  sourceFragments: string[];    // 来源碎片 IDs
+  agent?: string;               // 来源 agent
+}
+
+export interface AddArchiveOptions {
+  content: string;
+  embedding: number[];
+  score: number;
+  reason: string;
+  originalScore: number;
+  sourceFragments?: string[];
+}
+
+export class ArchiveStore {
+  // 缓存：避免同一 TTL 内重复 getAll()
+  private cache: {
+    archives: ArchivedMemory[];
+    timestamp: number;
+  } | null = null;
+  private readonly CACHE_TTL_MS = 10000;
+
+  constructor(private db: LanceDBClient) {
+    // L3 FTS 使用 LanceDB 原生，无需 JS BM25
+  }
+
+  private escapeString = escapeString;
+
+  /**
+   * 添加归档（从 Layer 2 降级）
+   */
+  async add(options: AddArchiveOptions & { id?: string }): Promise<string> {
+    const id = options.id || crypto.randomUUID();  // 复用原 ID 去重
+    const now = Date.now();
+
+    const archive: ArchivedMemory = {
+      id,
+      content: options.content,
+      embedding: options.embedding || new Array(1024).fill(0),
+      score: options.score,
+      reason: options.reason,
+      originalScore: options.originalScore,
+      demotedAt: now,
+      lastReferenced: now,
+      nextReviewAt: now + 180 * 24 * 60 * 60 * 1000,
+      sourceFragments: options.sourceFragments ?? []
+    };
+
+    await (await this.db.getArchiveTable() as any).add([archive]);
+    
+    // 清除缓存，确保下次 getAll 时获取最新数据
+    this.cache = null;
+    
+    return id;
+  }
+
+  /**
+   * 批量添加归档
+   */
+  async addBatch(archives: AddArchiveOptions[]): Promise<string[]> {
+    const now = Date.now();
+    const entries = archives.map(options => ({
+      id: crypto.randomUUID(),
+      content: options.content,
+      embedding: options.embedding || new Array(1024).fill(0),
+      score: options.score,
+      reason: options.reason,
+      originalScore: options.originalScore,
+      demotedAt: now,
+      lastReferenced: now,
+      sourceFragments: options.sourceFragments ?? []
+    }));
+
+    if (entries.length > 0) {
+      await (await this.db.getArchiveTable() as any).add(entries);
+    }
+    
+    // 清除缓存
+    this.cache = null;
+
+    return entries.map(e => e.id);
+  }
+
+  /**
+   * 根据 ID 获取归档
+   */
+  async getById(id: string): Promise<ArchivedMemory | null> {
+    const table = await this.db.getArchiveTable();
+    const safeId = this.escapeString(id);
+    const results = await (table as any).query().where(`id = '${safeId}'`).toArray();
+    const archives = this.parseArchives(results);
+    return archives.length > 0 ? archives[0] : null;
+  }
+
+  /**
+   * 获取所有归档（带缓存）
+   */
+  async getAll(): Promise<ArchivedMemory[]> {
+    const now = Date.now();
+    if (this.cache && (now - this.cache.timestamp) < this.CACHE_TTL_MS) {
+      return this.cache.archives;
+    }
+    const table = await this.db.getArchiveTable();
+    const results = await (table as any).query().where('true').toArray(); // 取消 10000 截断，避免 Layer3 检索与归档清理漏数据
+    const archives = this.parseArchives(results);
+    this.cache = { archives, timestamp: now };
+    return archives;
+  }
+
+  /**
+   * 更新引用时间
+   */
+  async updateReferenceTime(id: string): Promise<void> {
+    const table = await this.db.getArchiveTable();
+    const now = Date.now();
+    const safeId = this.escapeString(id);
+    await (table as any).update({
+      where: `id = '${safeId}'`,
+      values: {
+        lastReferenced: now
+      }
+    } as any);
+    
+    // 清除缓存
+    this.cache = null;
+  }
+
+  /**
+   * 删除归档
+   */
+  async delete(id: string): Promise<void> {
+    const table = await this.db.getArchiveTable();
+    const safeId = this.escapeString(id);
+    await (table as any).delete(`id = '${safeId}'`);
+    
+    // 清除缓存
+    this.cache = null;
+  }
+
+  /**
+   * 获取归档总数
+   */
+  async count(): Promise<number> {
+    const table = await this.db.getArchiveTable();
+    return await table.countRows();
+  }
+
+  /**
+   * 向量检索 + BM25 混合检索
+   * 修复：向量搜索用原生索引，BM25 用预建索引（与 L2 一致）
+   */
+  async search(
+    queryEmbedding: number[],
+    queryText: string,
+    limit: number = 10
+  ): Promise<Array<ArchivedMemory & { vectorScore: number; bm25Score: number }>> {
+    // 1. 向量检索：使用 LanceDB 原生索引，不全量加载
+    const table = await this.db.getArchiveTable();
+    const vectorResults = await (table as any).vectorSearch(queryEmbedding).limit(limit * 2).toArray();
+    const archives = this.parseArchives(vectorResults);
+    
+    // 2. 计算向量分数（从索引结果获取，已排序）
+    const withVectorScore = archives.map((archive, index) => ({
+      ...archive,
+      vectorScore: 1 - (index / (archives.length || 1)),
+      bm25Score: 0
+    }));
+
+    // 3. FTS 检索（LanceDB 原生，不走全量加载）
+    if (queryText.trim()) {
+      try {
+        const ftsResultRows: any[] = await (table as any).search(queryText, 'fts', ['content']).limit(limit * 2).toArray();
+        const ftsMap = new Map<string, number>(
+          (ftsResultRows || []).map((r: any) => [r.id, this.normalizeFtsScore(r._score)])
+        );
+
+        // 合并 FTS 分数
+        withVectorScore.forEach(a => {
+          const score = ftsMap.get(a.id);
+          if (score !== undefined) {
+            a.bm25Score = score;
+          }
+        });
+      } catch (error) {
+        console.warn(`[ArchiveStore] FTS search failed: ${(error as Error).message}`);
+      }
+    }
+
+    // 合并分数：向量 0.7 + BM25 0.3
+    return withVectorScore
+      .map(a => ({
+        ...a,
+        combinedScore: a.vectorScore * 0.7 + a.bm25Score * 0.3
+      }))
+      .filter(a => a.combinedScore > 0)
+      .sort((a, b) => b.combinedScore - a.combinedScore)
+      .slice(0, limit);
+  }
+
+  /**
+   * 获取最近的归档（按降级时间）
+   */
+  async getRecent(limit: number = 100): Promise<ArchivedMemory[]> {
+    const all = await this.getAll();
+    return all
+      .sort((a, b) => b.demotedAt - a.demotedAt)
+      .slice(0, limit);
+  }
+
+  /**
+   * 解析归档数据
+   */
+  private parseArchives(results: any[]): ArchivedMemory[] {
+    return results.map(r => ({
+      id: r.id,
+      content: r.content,
+      embedding: this.parseEmbedding(r.embedding),
+      score: Number(r.score),
+      reason: r.reason || "",
+      originalScore: Number(r.originalScore) || 0,
+      demotedAt: Number(r.demotedAt),
+      lastReferenced: Number(r.lastReferenced),
+      sourceFragments: this.parseSourceFragments(r.sourceFragments),
+      agent: r.agent ?? "unknown"
+    } as ArchivedMemory));
+  }
+
+  private parseEmbedding = parseEmbedding;
+
+  /**
+   * 归一化 LanceDB FTS 分值到 0-1 之间
+   */
+  private normalizeFtsScore(rawScore: number): number {
+    if (!rawScore || rawScore <= 0) return 0;
+    return 1 / (1 + Math.exp(-rawScore / 5));
+  }
+
+  private parseSourceFragments = parseSourceFragments;
+}
+
