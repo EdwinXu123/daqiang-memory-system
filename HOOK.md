@@ -90,13 +90,6 @@ metadata:
 - 旧版本用完整文件路径作 key，启动时自动迁移成 sessionId（迁移后会回写文件）
 - 重启后自动恢复，继续增量处理
 
-## 会话摘要（当前实际是跳过）
-
-- 触发条件：距上一条消息 ≥1 小时、消息 ≥3 条、该 session 没生成过摘要（`summarized_sessions.json` 记录）
-- 判定用的是**上一轮**活动时间：如果先写 `lastWriteTimestamp` 再判断，永远是「刚写过」，摘要永远不会触发
-- `MemorySystem` 目前没有 `generateSessionSummary`，所以实际只会打印一次提示后跳过；要启用需先在 `src/system.ts` 实现该方法
-- **不要 `ms.close()`**：`getMemorySystem()` 是全局单例，close 会把连接置空，之后 hook 的所有写入都 Not connected（提交 `f6a6b0a` 的教训）
-
 ## 故障排除
 
 1. 检查 `last_processed_timestamp.json` 是否存在

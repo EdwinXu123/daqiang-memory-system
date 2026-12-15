@@ -27,12 +27,8 @@ const SAVED_ID_QUEUE = [];
 const MAX_SAVED_IDS = 50000;
 const lastProcessedTimestamp = new Map();
 const TIMESTAMP_FILE = path.join(__dirname, "last_processed_timestamp.json");
-const SUMMARY_MARK_FILE = path.join(__dirname, "summarized_sessions.json");
-let summaryUnsupportedWarned = false;
 const MEMORY_SYSTEM_ROOT = "/Users/edwin/Project/memory-system";
-const SESSION_END_TIMEOUT_MS = 60 * 60 * 1000;
 let embeddingServiceSingleton = null;
-const lastWriteTimestamp = new Map();
 
 function loadLastProcessedTimestamp() {
   try {
@@ -197,11 +193,6 @@ async function processSession(db, sessionId) {
     const newMessages = parseTranscriptFromDb(db, sessionId, lastTs);
     if (newMessages.length === 0) return;
 
-    // 先记住上一轮活动时间：会话摘要要判断「距上次消息 ≥1 小时」，
-    // 如果先写 lastWriteTimestamp 再判断，永远是刚写过 → 摘要永远不会触发。
-    const prevLastWrite = lastWriteTimestamp.get(sessionId) || 0;
-    lastWriteTimestamp.set(sessionId, Date.now());
-
     let savedCount = 0;
     let maxTs = lastTs;
 
@@ -248,7 +239,6 @@ async function processSession(db, sessionId) {
     lastProcessedTimestamp.set(sessionId, maxTs);
     saveLastProcessedTimestamp();
 
-    await checkAndSummarizeSession(sessionId, newMessages, prevLastWrite);
   } catch (error) {
     process.stderr.write(`[SF] processSession 失败 ${sessionId.slice(0, 8)}: ${error.message}\n`);
   } finally {
@@ -324,77 +314,6 @@ async function saveFragment(content, role, sessionKey, timestamp) {
 
   rememberSavedId(id);
   return savedId;
-}
-
-// ===== 会话摘要 =====
-
-function loadSummarizedSessions() {
-  try {
-    if (fs.existsSync(SUMMARY_MARK_FILE)) {
-      return JSON.parse(fs.readFileSync(SUMMARY_MARK_FILE, "utf8")) || {};
-    }
-  } catch (e) { /* ignore */ }
-  return {};
-}
-
-function markSummarized(sessionId) {
-  try {
-    const d = loadSummarizedSessions();
-    d[sessionId] = Date.now();
-    fs.writeFileSync(SUMMARY_MARK_FILE, JSON.stringify(d), "utf8");
-  } catch (e) {
-    process.stderr.write(`[SF] 写摘要标记失败: ${e.message}\n`);
-  }
-}
-
-async function checkAndSummarizeSession(sessionId, allMessages, prevLastWrite = 0) {
-  try {
-    // 会话结束判定：距离上一条消息 ≥1 小时（用上一轮的活动时间，不是本轮刚写的时间）
-    if (Date.now() - prevLastWrite < SESSION_END_TIMEOUT_MS) return;
-    if (allMessages.length < 3) return;
-
-    const done = loadSummarizedSessions();
-    if (done[sessionId]) return;
-
-    const validMessages = allMessages.filter(m => {
-      if (!m.content || m.content.length < 5) return false;
-      if (m.content.includes('HEARTBEAT')) return false;
-      if (m.content.includes('System (untrusted)')) return false;
-      return true;
-    });
-    if (validMessages.length < 3) return;
-
-    const summaryMessages = validMessages.map(m => ({
-      role: m.role, text: m.content, timestamp: m.timestampMs
-    }));
-
-    const startTime = validMessages[0].timestampMs;
-    const endTime = validMessages[validMessages.length - 1].timestampMs;
-    const durationSecs = Math.round((endTime - startTime) / 1000);
-
-    const memorySystem = require(path.join(MEMORY_SYSTEM_ROOT, "dist", "index.js"));
-    const ms = await memorySystem.getMemorySystem();
-
-    // MemorySystem 目前没有 generateSessionSummary（src/ 里 0 命中），直接调用会 TypeError。
-    // 这里先探测再调，避免每轮都抛异常被吞掉；要启用会话摘要需先在 MemorySystem 里实现该方法。
-    if (typeof ms.generateSessionSummary !== "function") {
-      if (!summaryUnsupportedWarned) {
-        summaryUnsupportedWarned = true;
-        process.stderr.write("[SF] MemorySystem 未实现 generateSessionSummary，跳过会话摘要（只提示一次）\n");
-      }
-      return;
-    }
-
-    // 不 close ms：getMemorySystem() 是全局单例，close() 会把连接置空，
-    // 之后 hook 里所有走单例的写入都会 Not connected（见提交 f6a6b0a 的教训）。
-    const result = await ms.generateSessionSummary(summaryMessages, sessionId, durationSecs, startTime);
-    if (result) {
-      markSummarized(sessionId);
-      process.stderr.write(`[SF] Session 摘要生成: sk=${sessionId.slice(0, 8)} 消息${validMessages.length}条\n`);
-    }
-  } catch (error) {
-    process.stderr.write(`[SF] Session 摘要生成失败: ${error.message}\n`);
-  }
 }
 
 // ===== 轮询主循环 =====
