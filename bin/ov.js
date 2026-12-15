@@ -26,6 +26,9 @@ Memory System CLI
   invalidate <id> [id...]    标记为失效（被新事实取代，检索不再召回）
   validate <id> [id...]      恢复有效
   invalidated                列出已失效的记忆
+  delete <id> [id...]        删除记忆（默认只预览；加 --yes 才真删）
+                             --with-sources 连同来源碎片一起删（防止做梦再提炼回来）
+                             --no-backup    不写备份文件
   stats                      显示统计
   help                       显示帮助
 
@@ -123,6 +126,55 @@ Memory System CLI
           console.log(`[${i + 1}] ${m.id}  ${when}  ${m.content.substring(0, 70)}`);
         });
       }
+    } else if (command === 'delete') {
+      const ids = args.slice(1).filter(a => !a.startsWith('--'));
+      const yes = args.includes('--yes');
+      const withSources = args.includes('--with-sources');
+      const noBackup = args.includes('--no-backup');
+      if (ids.length === 0) {
+        console.error('错误: 请提供记忆 ID（ov delete <id> [id...] [--yes]）');
+        process.exit(1);
+      }
+      const found = [];
+      const missing = [];
+      for (const id of ids) {
+        const m = await system.memories.getById(id);
+        if (m) found.push(m); else missing.push(id);
+      }
+      if (missing.length) console.log(`⚠️ 找不到（原样跳过）: ${missing.join(', ')}`);
+      if (found.length === 0) {
+        console.log('没有可删的记忆');
+        return;
+      }
+      console.log(`\n将删除 ${found.length} 条记忆:`);
+      found.forEach((m, i) => {
+        console.log(`[${i + 1}] ${m.id}  score=${m.score}${m.isPermanent ? '  📌永久' : ''}${m.invalidAt ? '  已失效' : ''}`);
+        console.log(`    ${String(m.content).slice(0, 90).replace(/\n/g, ' ')}`);
+        if (withSources && m.sourceFragments && m.sourceFragments.length) {
+          console.log(`    来源碎片 ${m.sourceFragments.length} 条: ${m.sourceFragments.join(', ')}`);
+        }
+      });
+      if (!yes) {
+        console.log('\n预览模式：确认无误后加 --yes 才会真删');
+        return;
+      }
+      if (!noBackup) {
+        const fs = require('fs');
+        const path = require('path');
+        const dir = path.join(__dirname, '..', 'data');
+        const file = path.join(dir, `delete_backup_${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+        fs.writeFileSync(file, JSON.stringify(found, null, 2));
+        console.log(`\n💾 已备份 → ${file}`);
+      }
+      await system.memories.deleteBatch(found.map(m => m.id));
+      let srcDeleted = 0;
+      if (withSources) {
+        const srcIds = found.flatMap(m => m.sourceFragments || []);
+        srcDeleted = await system.fragments.deleteByIds(srcIds);
+      }
+      let stillThere = 0;
+      for (const m of found) if (await system.memories.getById(m.id)) stillThere++;
+      console.log(`\n✅ 已删除 ${found.length - stillThere} 条记忆${stillThere ? `，${stillThere} 条仍在` : ''}${withSources ? `；来源碎片删除 ${srcDeleted} 条` : ''}`);
     } else if (command === 'stats') {
       const stats = await system.getStats();
       console.log(`

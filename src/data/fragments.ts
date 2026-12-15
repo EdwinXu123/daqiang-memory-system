@@ -346,6 +346,22 @@ export class FragmentStore {
     this.cache = null;
   }
 
+  /**
+   * 按精确 id 物理删除碎片（供 ov delete --with-sources 用）。
+   * 只删给定 id，绝不做内容模糊匹配；返回实际删除条数。
+   */
+  async deleteByIds(ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const unique = [...new Set(ids)];
+    const whereClause = `id IN (${unique.map(id => `'${id.replace(/'/g, "''")}'`).join(', ')})`;
+    const before = await table.query().where(whereClause).toArray();
+    await table.delete(whereClause);
+    const after = await table.query().where(whereClause).toArray();
+    this.cache = null;
+    return before.length - after.length;
+  }
+
   async deleteExpiredFragments(cleanupAgeDays: number = 90): Promise<number> {
     const table = this.toTable(await this.db.getFragmentsTable());
     const cutoff = Date.now() - cleanupAgeDays * 24 * 60 * 60 * 1000;
