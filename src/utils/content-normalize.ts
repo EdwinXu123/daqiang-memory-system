@@ -93,10 +93,30 @@ export function hasNumericConflict(a: string, b: string): boolean {
 }
 
 /**
- * 语义查重的第二道闸：向量相似度达标后，再看内容是否真的像同一件事。
- * 宁可漏杀（多留一条冗余）也不误杀（丢信息）。
+ * a 的 token 有多大比例出现在 b 里（0~1）。
+ * 非对称：containment(新, 旧) 高 = 新内容旧记忆基本都有 = 新内容没带来新信息。
  */
-export function isLexicallyCompatible(a: string, b: string, minOverlap = 0.3): boolean {
-  if (hasNumericConflict(a, b)) return false;
-  return tokenOverlap(a, b) >= minOverlap;
+export function containment(a: string, b: string): number {
+  const A = contentTokens(a);
+  const B = contentTokens(b);
+  if (A.size === 0) return 0;
+  let inter = 0;
+  for (const x of A) if (B.has(x)) inter++;
+  return inter / A.size;
+}
+
+/**
+ * 新记忆是否已被旧记忆覆盖（写入查重专用）。
+ *
+ * 只在新内容「基本没带来新东西」时才判重复，否则一律保留新记忆：
+ * 宁可多一条冗余，也不能把互补细节丢掉。
+ * 例：旧「四个字段优先级统一改」+ 新「appId/appSecret/encryptKey/verificationToken
+ * 分别改为 fs_.xxx || env」→ 新内容有独有 token，不覆盖 → 两条都留。
+ *
+ * min=0.8 的依据（2026-12-15 全库 89 对 ≥0.92 配对实测）：containment 最高只有 0.86，
+ * 互补型配对普遍 ≤0.6。取 0.8 等于只拦「近乎逐字复述」，宁可漏杀。
+ */
+export function isCoveredBy(newContent: string, existingContent: string, min = 0.8): boolean {
+  if (hasNumericConflict(newContent, existingContent)) return false;
+  return containment(newContent, existingContent) >= min;
 }

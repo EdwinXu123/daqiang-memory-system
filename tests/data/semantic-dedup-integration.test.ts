@@ -52,4 +52,18 @@ describe("MemoryStore 语义查重 + 内容护栏 - Integration", () => {
     });
     expect(again).toBe(a);
   });
+
+  it("向量相同但新内容有独有细节 → 两条都保留", async () => {
+    const oldId = await store.add({
+      content: "config.ts 中 appId 优先级错误导致抢 bot，需修改 appId、appSecret、encryptKey、verificationToken",
+      embedding: EMB, score: 5,
+    });
+    const newId = await store.add({
+      content: "config.ts 中 appId、appSecret、encryptKey、verificationToken 四个字段统一改为 fs_.xxx || process.env.FEISHU_XXX",
+      embedding: EMB, score: 5,
+    });
+    expect(newId).not.toBe(oldId);
+    expect(await store.getById(oldId)).not.toBeNull();
+    expect(await store.getById(newId)).not.toBeNull();
+  });
 });

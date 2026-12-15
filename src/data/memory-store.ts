@@ -13,7 +13,7 @@ import type { Memory, AddMemoryOptions } from "./memory";
 import { MemoryMDStore } from "./memory-md";
 import { escapeString, parseEmbedding, parseTags, parseSourceFragments } from "./db-utils";
 import { SafetyModule } from "../utils/safety";
-import { isLexicallyCompatible } from "../utils/content-normalize";
+import { isCoveredBy } from "../utils/content-normalize";
 
 const safety = new SafetyModule();
 
@@ -95,9 +95,9 @@ export class MemoryStore {
       if (nNorm === 0) continue;
       const sim = dot / (qNorm * Math.sqrt(nNorm));
       if (sim < threshold) continue;
-      // 第二道闸（2026-12-15）：向量相似 ≠ 同一件事。
-      // 实测有 0.98 的「不同出差」、0.95 的「不同日期同类日志」，光靠阈值会静默丢新记忆。
-      if (!isLexicallyCompatible(content, String(r.content ?? ""))) continue;
+      // 第二道闸（2026-12-15 全库核验后收紧）：向量相似 ≠ 同一件事，也不等于新内容没价值。
+      // 只有「新内容已被旧记忆完全覆盖」才丢弃；互补细节（新内容有独有信息）一律保留。
+      if (!isCoveredBy(content, String(r.content ?? ""))) continue;
       if (!best || sim > best.sim) best = { id: String(r.id), sim };
     }
     return best;
