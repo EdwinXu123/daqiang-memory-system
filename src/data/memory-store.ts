@@ -83,6 +83,8 @@ export class MemoryStore {
 
     let best: { id: string; sim: number } | null = null;
     for (const r of rows) {
+      // 已失效的记忆不能再当重复依据：否则 add() 会返回一个已经被作废的 id，新事实被静默丢弃。
+      if (r.invalidAt !== null && r.invalidAt !== undefined && Number(r.invalidAt) > 0) continue;
       const e = this.parseEmbedding(r.embedding);
       if (!e || e.length !== embedding.length) continue;
       let dot = 0, nNorm = 0;
