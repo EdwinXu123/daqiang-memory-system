@@ -309,7 +309,39 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 
 ## 9. 本次未核实项
 
-- LanceDB 默认 FTS 分词器对中文的实际切词效果（未配置 ngram/jieba）。
-- `_score` 是否为 BM25 原始分，sigmoid 的 `/5` 没有标定依据。
+- ~~LanceDB 默认 FTS 分词器对中文的实际切词效果（未配置 ngram/jieba）。~~ 已实测：不切中文，整段中文成一个 token，「网关」82 行只能召回 0 条；JS 绑定只暴露 `withPositions`，无分词器配置。L2 已改进程内 bigram BM25（`f2a3074`）。
+- ~~`_score` 是否为 BM25 原始分，sigmoid 的 `/5` 没有标定依据。~~ 实测 2.2–7.3，无标定依据；L2 已不再使用 `_score`（sigmoid 归一随 `ftsSearchLayer2` 一起删除）。L3/L4 仍用原生 FTS 分数。
 - `.env` / `.env.dream` 的完整取值（只读到子代理汇总的内容）。
 - 线上 L2/L3/L4 行数为近期实测值，非本轮重新统计。
+
+---
+
+## 10. 修复记录（本轮之后）
+
+验证门槛：每次提交前 `npx tsc --noEmit` + `npx jest` + `npm run build`。测试基线 19 suites / 72 tests → 22 suites / 84 tests。
+
+| 提交 | 内容 |
+|---|---|
+| `49d08a7` | 审计前还原点 |
+| `b7d6099` | 第一批 P0 |
+| `69b0c28` | 剩余 P0（零产出不 park、失败批不跳碎片、事件来源归属、TTL 覆盖 L3、失效后再查重、L3 幂等、merge 阈值 0.5） |
+| `8ea6c1e` | P1 检索链路（embedding 失败降级、一次检索只 embed 一次、L4 不替换 embedding、MMR 用融合分且 λ 可配、L3 纯 FTS 补入、trace 默认不跑 LLM、healthCheck、`/g` 正则、BM25 均长） |
+| `cfe45c4` | P2（删 `query-rewrite.ts`、`ProfileStore.init` 只对表不存在建表、`ov --trace` 实现、资源/技能表向量索引、注释口径、重写 HOOK.md） |
+| `e4f1f15` | `enableTrace` 默认值真正生效（`retrieve()` 内还硬编码 true；同一查询 2721ms → 187ms） |
+| `dd9b415` | 审计正文剩余实质问题（cron 周/月表达式、`addBatch` embedding 与字段、L1 小数评分、resource/skill 表 `ensureConnected`） |
+| `6e2a21f` | 180 天复审接上：`reviewDueArchives` 只报告 + 续期，**从不删除** |
+| `f2a3074` | L2 关键词检索改用进程内中文 bigram BM25（原生 FTS 中文召回实测 0–6%，改后 78–100%；1972 行索引构建 52ms） |
+
+已修的 P0：#1–#6、#8–#15。已修的 P1：全部 10 条。
+
+**仍未修**（不是遗忘，是排在后面）：
+
+- P0 #7：hook 调用不存在的 `generateSessionSummary`（`handler.js:374`），以及 hook 进程从不 close。
+- `fragments.getUndreamed` 整表拉取、游标闭区间、按 id 写操作未转义。
+- `parseMemories` 读不存在的 `agent` 列。
+- `checkpoint.save` 非原子。
+- `refreshDreamingConfig` / `parseScore` 死代码。
+- L3 / L4 仍用 LanceDB 原生 FTS → 中文召回同样差（L3 目前为空，L4 只是兜底）。
+- HOOK.md 已重写但未提交（`~/.openclaw/workspace/hooks/save-fragment` 是独立仓库）。
+- SkillExtractor 仍未接入任何自动流程（已在注释里写明）。
+
