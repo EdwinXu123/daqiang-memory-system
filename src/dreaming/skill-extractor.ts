@@ -16,6 +16,20 @@ import type { LLMClient } from "./llm";
 import * as fs from "fs";
 import * as path from "path";
 
+/**
+ * 把 LLM 给的技能名变成安全的目录名。
+ * 名字来自模型输出，可能是 "../../xxx"、含 "/" 或空字节，直接拼路径会写出到产出目录之外。
+ */
+export function sanitizeSkillDirName(name: string): string {
+  return name
+    .normalize("NFKC")
+    .replace(/[\/\\:*?"<>|\x00-\x1f]/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/^[.\-]+/, "")
+    .replace(/[.\-]+$/, "")
+    .slice(0, 64);
+}
+
 export interface ExtractedSkill {
   /** 技能名称 */
   name: string;
@@ -315,8 +329,19 @@ JSON:`;
       fs.mkdirSync(this.config.outputDir, { recursive: true });
     }
 
+    const root = path.resolve(this.config.outputDir);
     for (const skill of skills) {
-      const outputPath = path.join(this.config.outputDir, skill.name, "SKILL.md");
+      const safeName = sanitizeSkillDirName(skill.name);
+      if (!safeName) {
+        console.warn(`[SkillExtractor] 跳过：技能名无法转成安全目录名: ${JSON.stringify(skill.name)}`);
+        continue;
+      }
+      const outputPath = path.join(root, safeName, "SKILL.md");
+      // 双保险：解析后的路径必须仍在产出目录内
+      if (!path.resolve(outputPath).startsWith(root + path.sep)) {
+        console.warn(`[SkillExtractor] 跳过：路径越界 ${outputPath}`);
+        continue;
+      }
       fs.writeFileSync(outputPath, skill.skillMd, "utf-8");
       console.log(`[SkillExtractor] 已写入: ${outputPath}`);
     }
