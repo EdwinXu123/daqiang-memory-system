@@ -13,6 +13,7 @@ import type { Memory, AddMemoryOptions } from "./memory";
 import { MemoryMDStore } from "./memory-md";
 import { escapeString, parseEmbedding, parseTags, parseSourceFragments } from "./db-utils";
 import { SafetyModule } from "../utils/safety";
+import { isLexicallyCompatible } from "../utils/content-normalize";
 
 const safety = new SafetyModule();
 
@@ -67,7 +68,8 @@ export class MemoryStore {
    */
   private async findSemanticDuplicate(
     embedding: number[],
-    threshold: number
+    threshold: number,
+    content: string
   ): Promise<{ id: string; sim: number } | null> {
     if (threshold <= 0) return null;
 
@@ -90,9 +92,13 @@ export class MemoryStore {
       }
       if (nNorm === 0) continue;
       const sim = dot / (qNorm * Math.sqrt(nNorm));
+      if (sim < threshold) continue;
+      // 第二道闸（2026-12-15）：向量相似 ≠ 同一件事。
+      // 实测有 0.98 的「不同出差」、0.95 的「不同日期同类日志」，光靠阈值会静默丢新记忆。
+      if (!isLexicallyCompatible(content, String(r.content ?? ""))) continue;
       if (!best || sim > best.sim) best = { id: String(r.id), sim };
     }
-    return best && best.sim >= threshold ? best : null;
+    return best;
   }
 
   async add(options: AddMemoryOptions & { type?: 'memory' | 'resource' | 'skill' }): Promise<string> {
@@ -118,7 +124,8 @@ export class MemoryStore {
     ) {
       const dup = await this.findSemanticDuplicate(
         dedupEmbedding,
-        options.semanticDedupThreshold ?? DEFAULT_SEMANTIC_DEDUP_THRESHOLD
+        options.semanticDedupThreshold ?? DEFAULT_SEMANTIC_DEDUP_THRESHOLD,
+        sanitizedContent
       );
       if (dup) {
         console.log(
