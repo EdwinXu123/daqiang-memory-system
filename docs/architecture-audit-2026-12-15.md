@@ -331,17 +331,17 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 | `dd9b415` | 审计正文剩余实质问题（cron 周/月表达式、`addBatch` embedding 与字段、L1 小数评分、resource/skill 表 `ensureConnected`） |
 | `6e2a21f` | 180 天复审接上：`reviewDueArchives` 只报告 + 续期，**从不删除** |
 | `f2a3074` | L2 关键词检索改用进程内中文 bigram BM25（原生 FTS 中文召回实测 0–6%，改后 78–100%；1972 行索引构建 52ms） |
+| `9845739` | 本报告补修复记录 |
+| `b24d608` | `getUndreamed` 两段式（先投影 id/timestamp，不再整表拉 embedding；35ms → 20ms）、游标 `>=` 不漏同毫秒碎片（dreamloop 用 attemptedIds 防重）、按 id 操作统一转义 |
+| `8c77a03` | `checkpoint.save` 原子写（tmp + rename）、`parseMemories` 不再读不存在的 `agent` 列 |
+| hook `dab0739` | 会话摘要用上一轮活动时间判定、不 close 全局单例、未实现时只提示一次；HOOK.md 提交 |
 
-已修的 P0：#1–#6、#8–#15。已修的 P1：全部 10 条。
+已修的 P0：#1–#15。已修的 P1：全部 10 条。
 
 **仍未修**（不是遗忘，是排在后面）：
 
-- P0 #7：hook 调用不存在的 `generateSessionSummary`（`handler.js:374`），以及 hook 进程从不 close。
-- `fragments.getUndreamed` 整表拉取、游标闭区间、按 id 写操作未转义。
-- `parseMemories` 读不存在的 `agent` 列。
-- `checkpoint.save` 非原子。
-- `refreshDreamingConfig` / `parseScore` 死代码。
 - L3 / L4 仍用 LanceDB 原生 FTS → 中文召回同样差（L3 目前为空，L4 只是兜底）。
-- HOOK.md 已重写但未提交（`~/.openclaw/workspace/hooks/save-fragment` 是独立仓库）。
 - SkillExtractor 仍未接入任何自动流程（已在注释里写明）。
+- `MemorySystem` 没有 `generateSessionSummary`，hook 的会话摘要路径永远是跳过。
+- hook 进程里的 MemorySystem 单例从不 close（刻意如此，见 `f6a6b0a`）。
 
