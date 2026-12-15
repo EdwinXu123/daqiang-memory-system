@@ -122,6 +122,7 @@ export class LanceDBClient {
       new Field("type", new Utf8(), true), // nullable: memory/resource/skill
       new Field("abstract", new Utf8(), true), // L0: one-line summary (nullable)
       new Field("overview", new Utf8(), true), // L1: core overview (nullable)
+      new Field("isPermanent", new Bool(), true), // 永久记忆：true 时不参与降级/清理（nullable 兼容旧数据）
     ]);
   }
 
@@ -231,85 +232,75 @@ export class LanceDBClient {
 
   /**
    * 初始化记忆表（Layer 2）
+   *
+   * ⚠️ 加字段只能用 addColumns（Lance 的 ADD COLUMN），绝不能「读全量 → 删表 → 重建 → 写回」。
+   * 2026-12-15 在真实库副本上实测：旧的读全量再重建，一旦写回失败整张 L2 就被换成空表（1877 条记忆丢失风险）；
+   * 而 addColumns 在 1877 行上 134ms 完成，原数据、embedding 类型（FixedSizeList 1024 × Float32）完全不变。
    */
   private async initMemoryTable(): Promise<void> {
     const tableName = "refined_memory";
 
+    let existingTable: Table | null = null;
     try {
-      // 尝试打开现有表
-      const existingTable = await this.conn!.openTable(tableName);
+      existingTable = await this.conn!.openTable(tableName);
+    } catch {
+      existingTable = null;
+    }
 
-      // 检查是否已有 type 字段（通过查询一行数据）
-      const sampleRow = await (existingTable as any).query().limit(1).toArray();
-      const hasTypeField = sampleRow.length > 0 && 'type' in sampleRow[0];
-
-      if (!hasTypeField) {
-        // 旧表没有 type 字段，需要迁移
-        console.log(`[LanceDB] Table ${tableName} needs migration: adding type/abstract/overview fields`);
-
-        // 读取所有数据
-        const allData = await (existingTable as any).query().toArray();
-
-        // 删除旧表
-        await this.conn!.dropTable(tableName);
-
-        // 创建新表（带新 schema）
-        const schema = this.buildMemorySchema();
-        const dummyData = [{
-          id: "00000000-0000-0000-0000-000000000000",
-          content: " ",
-          embedding: Array(1024).fill(0),
-          score: 0,
-          tags: ["x"],
-          createdAt: BigInt(0),
-          updatedAt: BigInt(0),
-          sourceFragments: ["x"],
-        }];
-        const newTable = await this.createTableWithSchema(tableName, schema, dummyData);
-
-        // 导入数据
-        if (allData.length > 0) {
-          const migratedData = allData.map((row: any) => ({
-            ...row,
-            type: row.type || 'memory',
-            abstract: row.abstract || null,
-            overview: row.overview || null,
-          }));
-          await newTable.add(migratedData);
-          console.log(`[LanceDB] Migrated ${migratedData.length} records to new schema`);
-        }
-
-        this.tables.set(tableName, newTable);
-      } else {
-        // 表已经有正确 schema
-        this.tables.set(tableName, existingTable);
-        console.log(`[LanceDB] Opened existing table: ${tableName}`);
-      }
-    } catch (error) {
+    if (!existingTable) {
       console.log(`[LanceDB] Creating table: ${tableName}`);
-
-      // 直接创建表，使用完整数据（包括 type/abstract/overview 字段）
-      const simpleData = [{
-        id: "init",
+      // 必须带显式 schema 建表：靠 dummy 行推断会把 embedding 推成 List<Float64>，
+      // 那样向量索引建不出来（实测报 no indices supported for List(Float64)）。
+      const dummyRow = {
+        id: "00000000-0000-0000-0000-000000000000",
         content: " ",
         embedding: Array(1024).fill(0),
         score: 0,
         tags: ["x"],
-        createdAt: 0,
-        updatedAt: 0,
+        createdAt: BigInt(0),
+        updatedAt: BigInt(0),
         sourceFragments: ["x"],
-        type: "",           // nullable placeholder
-        abstract: "",       // nullable placeholder
-        overview: "",       // nullable placeholder
-      }];
-
-      const table = await this.conn!.createTable(tableName, simpleData);
-
-      // 立即删除 dummy 行
-      await table.delete("id = 'init'");
-
+        type: "",
+        abstract: "",
+        overview: "",
+        isPermanent: false,
+      };
+      const table = await this.conn!.createTable(
+        tableName,
+        makeArrowTable([dummyRow], { schema: this.buildMemorySchema() })
+      );
+      await table.delete("id = '00000000-0000-0000-0000-000000000000'");
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created`);
+      await this.createVectorIndex(tableName, "embedding");
+      return;
+    }
+
+    // 用 schema 而不是样例行判断字段：空表也能正确判定，不会误判成「缺全部字段」
+    const schema = await existingTable.schema();
+    const fieldNames = schema.fields.map((f) => f.name);
+    const has = (name: string) => fieldNames.includes(name);
+
+    const missingColumns: { name: string; valueSql: string }[] = [];
+    if (!has("type")) missingColumns.push({ name: "type", valueSql: "'memory'" });
+    if (!has("abstract")) missingColumns.push({ name: "abstract", valueSql: "''" });
+    if (!has("overview")) missingColumns.push({ name: "overview", valueSql: "''" });
+    if (!has("isPermanent")) missingColumns.push({ name: "isPermanent", valueSql: "false" });
+
+    if (missingColumns.length === 0) {
+      this.tables.set(tableName, existingTable);
+      console.log(`[LanceDB] Opened existing table: ${tableName}`);
+    } else {
+      console.log(`[LanceDB] Table ${tableName} needs migration, adding columns: ${missingColumns.map((c) => c.name).join(", ")}`);
+      const rowsBefore = await (existingTable as any).countRows();
+      await existingTable.addColumns(missingColumns);
+      const reopened = await this.conn!.openTable(tableName);
+      const rowsAfter = await (reopened as any).countRows();
+      if (rowsAfter < rowsBefore) {
+        throw new Error(`[LanceDB] 迁移后行数变少: ${rowsBefore} -> ${rowsAfter}，请检查 ${tableName}`);
+      }
+      this.tables.set(tableName, reopened);
+      console.log(`[LanceDB] Table ${tableName} migrated: +${missingColumns.length} columns, ${rowsAfter} rows intact`);
     }
 
     await this.createVectorIndex(tableName, "embedding");

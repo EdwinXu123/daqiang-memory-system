@@ -165,6 +165,7 @@ export class SynapsePruner {
     const recentRecallWindowMs = 90 * 24 * 60 * 60 * 1000; // 90 天内被搜到过的保留
 
     const candidates = existing.filter(m => {
+      if (m.isPermanent) return false;                                // 永久记忆不动
       if ((m.score ?? 0) > opts.maxScore) return false;              // 分数还行的不动
       const created = m.createdAt || m.updatedAt || 0;
       if (now - created < minAgeMs) return false;                    // 新记忆不动
@@ -182,4 +183,68 @@ export class SynapsePruner {
 
     return candidates.slice(0, Math.min(overflow, opts.batchLimit));
   }
+
+  /**
+   * 近重复分组：同一组只留一条代表，其余标记为可归档（借鉴 MemoryBear 的「合并式遗忘」）。
+   *
+   * 为什么需要：容量治理一次挑 200 条时，里面常常是同一件事的多个说法
+   * （飞书格式 40 个变体、越南出差 15 条）。全归档 = 把同一份信息降级 N 次，
+   * L3 里堆一堆近重复，还挤掉了真正不同的旧记忆。
+   *
+   * 策略：按分数降序、同分按内容长度降序，逐个与已保留的代表比 cosine；
+   * ≥ threshold 判定为近重复，归到代表名下。代表本轮不降级（下一轮再评估）。
+   * 阈值默认 0.92，与 MemoryStore 的语义查重同口径（真重复 ≥0.927，不同事实 ≤0.773）。
+   *
+   * 零向量 / 维度不一致 / 缺向量 → 无法比较，各自当独立代表（保守，不误杀）。
+   */
+  partitionNearDuplicates(
+    memories: Memory[],
+    threshold = 0.92
+  ): { toArchive: Memory[]; kept: Memory[]; mergedInto: Map<string, string> } {
+    const sorted = [...memories].sort(
+      (a, b) => ((b.score ?? 0) - (a.score ?? 0)) || (b.content.length - a.content.length)
+    );
+
+    const kept: Memory[] = [];
+    const toArchive: Memory[] = [];
+    const mergedInto = new Map<string, string>();
+
+    for (const mem of sorted) {
+      const emb = mem.embedding;
+      const usable = Array.isArray(emb) && emb.length > 0 && emb.some(v => v !== 0);
+
+      let match: Memory | null = null;
+      if (usable) {
+        for (const rep of kept) {
+          const repEmb = rep.embedding;
+          if (!Array.isArray(repEmb) || repEmb.length !== emb.length) continue;
+          if (cosineSimilarity(emb, repEmb) >= threshold) {
+            match = rep;
+            break;
+          }
+        }
+      }
+
+      if (match) {
+        mergedInto.set(mem.id, match.id);
+        toArchive.push(mem);
+      } else {
+        kept.push(mem);
+      }
+    }
+
+    return { toArchive, kept, mergedInto };
+  }
+}
+
+/** 余弦相似度；零向量返回 0（表示不可比较） */
+function cosineSimilarity(a: number[], b: number[]): number {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }

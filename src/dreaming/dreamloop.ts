@@ -418,14 +418,19 @@ export class DreamLoop {
       if (currentMemories.length > L2_MAX_COUNT) {
         const allIds = currentMemories.map(m => m.id);
         const statsMap = await this.signalStore.getSignalStatsBatch(allIds);
-        const toDemote = this.pruner.selectDemotions(currentMemories, statsMap, {
+        const selected = this.pruner.selectDemotions(currentMemories, statsMap, {
           maxCount: L2_MAX_COUNT,
           batchLimit: L2_DEMOTE_BATCH,
           minAgeDays: 30,
           maxScore: 5,
         });
 
+        // 近重复分组（借鉴 MemoryBear「合并式遗忘」）：同一组只降级多余的说法，代表留在 L2。
+        // 避免把同一件事降级 N 次、L3 堆满近重复。
+        const { toArchive: toDemote, mergedInto } = this.pruner.partitionNearDuplicates(selected, 0.92);
+
         for (const mem of toDemote) {
+          const mergedIntoId = mergedInto.get(mem.id);
           try {
             await this.archiveStore.add({
               id: mem.id, // 复用原 ID：回滚/去重都能对上
@@ -433,7 +438,9 @@ export class DreamLoop {
               embedding: mem.embedding || new Array(1024).fill(0),
               score: mem.score,
               originalScore: mem.score,
-              reason: "L2 容量治理：低分且久未召回",
+              reason: mergedIntoId
+                ? `L2 容量治理：近重复，已并入 ${mergedIntoId}`
+                : "L2 容量治理：低分且久未召回",
               sourceFragments: mem.sourceFragments,
             });
             await this.memoryStore.delete(mem.id);
@@ -441,6 +448,11 @@ export class DreamLoop {
           } catch (e: any) {
             console.warn(`[DreamLoop] 降级失败 ${mem.id}: ${e.message}`);
           }
+        }
+        if (mergedInto.size > 0) {
+          console.log(
+            `[DreamLoop] 近重复合并：${mergedInto.size} 条降级记忆是重复说法，已标注并入的代表（代表仍在 L2）`
+          );
         }
         if (totalDemoted > 0) {
           console.log(

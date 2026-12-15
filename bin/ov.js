@@ -20,6 +20,9 @@ Memory System CLI
 命令:
   add <content>              添加记忆
   search <query> [--trace]   搜索记忆（--trace 显示可观测 trace）
+  pin <id> [id...]           钉住记忆（永久保留，不参与降级/清理）
+  unpin <id> [id...]         取消钉住
+  pinned                     列出已钉住的记忆
   stats                      显示统计
   help                       显示帮助
 
@@ -71,6 +74,28 @@ Memory System CLI
       if (showTrace) {
         console.log('\n📊 Trace 信息（如果可用）');
         // TODO: 获取并打印 trace
+      }
+    } else if (command === 'pin' || command === 'unpin') {
+      const ids = args.slice(1).filter(a => !a.startsWith('--'));
+      if (ids.length === 0) {
+        console.error(`错误: 请提供记忆 ID（ov ${command} <id>）`);
+        process.exit(1);
+      }
+      const value = command === 'pin';
+      for (const id of ids) {
+        await system.memories.markPermanent(id, value);
+        console.log(`${value ? '📌 已钉住' : '已取消钉住'}: ${id}`);
+      }
+    } else if (command === 'pinned') {
+      const list = await system.memories.listPermanent();
+      if (list.length === 0) {
+        console.log('没有钉住的记忆');
+      } else {
+        console.log(`共 ${list.length} 条永久记忆：\n`);
+        list.forEach((m, i) => {
+          console.log(`[${i + 1}] ${m.id}  score=${m.score}`);
+          console.log(`    ${m.content.substring(0, 80)}`);
+        });
       }
     } else if (command === 'stats') {
       const stats = await system.getStats();
