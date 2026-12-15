@@ -862,10 +862,12 @@ export class DreamingService {
 }
 
 /**
- * 对话流水账（USER:/ASSISTANT: 开头的整段对话）不是可失效的「事实」。
+ * 对话流水账（USER:/ASSISTANT: 开头的整段对话，或 summarize prompt 产出的
+ * 「[对话流水账] ...」摘要）不是可失效的「事实」。
  */
-function isConversationLog(content: string): boolean {
-  const c = (content || "").trimStart();
+export function isConversationLog(content: string): boolean {
+  const c = (content || "").trimStart().replace(/^[-*•]\s*/, "");
+  if (/^\[对话流水账\]/.test(c)) return true;
   return /^(USER|用户|ASSISTANT|助手)\s*[:：]/.test(c);
 }
 

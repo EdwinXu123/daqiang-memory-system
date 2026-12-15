@@ -133,7 +133,13 @@ function pickKeep(group) {
   // 备份
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const backupPath = path.join(__dirname, '..', 'data', `duplicates_backup_${stamp}.json`);
-  fs.writeFileSync(backupPath, JSON.stringify({ createdAt: Date.now(), groups: report }, null, 2), 'utf-8');
+  // 备份必须存「完整行」：只存前 60 字 + 分数是恢复不回来的。
+  // embedding 是 Float32Array，JSON 里会变成 {"0":..} 的对象，这里转成普通数组。
+  const backupRows = toDelete.map(r => ({
+    ...r,
+    embedding: Array.from(r.embedding ?? []),
+  }));
+  fs.writeFileSync(backupPath, JSON.stringify({ createdAt: Date.now(), groups: report, rows: backupRows }, null, 2), 'utf-8');
   console.log(`\n已备份到 ${backupPath}`);
 
   let deleted = 0, failed = 0;
