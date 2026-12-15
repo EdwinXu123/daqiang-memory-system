@@ -127,7 +127,11 @@ export class FragmentStore {
     const entries = fragments.map(options => ({
       id: crypto.randomUUID(),
       content: safety.sanitizeContent(options.content).value,
-      embedding: options.embedding,
+      // 与 add() 保持一致：不足 1024 补零、超出截断，并转 Float32Array
+      // （直接把 number[] 或长向量交给 FixedSizeList(1024) 会在 Arrow 写入时炸）
+      embedding: options.embedding && options.embedding.length > 0
+        ? new Float32Array([...options.embedding.slice(0, 1024), ...new Array(1024 - Math.min(options.embedding.length, 1024)).fill(0)])
+        : new Float32Array(1024),
       sessionId: options.sessionId,
       from: options.from,
       timestamp: BigInt(options.timestamp ?? Date.now()),

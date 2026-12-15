@@ -720,6 +720,7 @@ export class LanceDBClient {
   }
 
   async getResourceTable(): Promise<Table> {
+    await this.ensureConnected();
     const table = this.tables.get("resources");
     if (!table) {
       throw new Error("Resources table not initialized. Call init() first.");
@@ -788,6 +789,7 @@ export class LanceDBClient {
   }
 
   async getSkillTable(): Promise<Table> {
+    await this.ensureConnected();
     const table = this.tables.get("skills");
     if (!table) {
       throw new Error("Skills table not initialized. Call init() first.");

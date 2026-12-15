@@ -250,9 +250,10 @@ export class MemoryMDStore {
 
       // 解析元数据
       if (inContent && currentMemory) {
-        const scoreMatch = line.match(/^\*\*评分\*\*:\s*(\d+)/);
+        // 分可能是小数（0.85），只匹配整数会在 L1 ↔ L2 round-trip 时把它抹平成整数
+        const scoreMatch = line.match(/^\*\*评分\*\*:\s*(\d+(?:\.\d+)?)/);
         if (scoreMatch) {
-          currentMemory.score = parseInt(scoreMatch[1]);
+          currentMemory.score = parseFloat(scoreMatch[1]);
           continue;
         }
 

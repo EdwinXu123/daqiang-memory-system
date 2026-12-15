@@ -113,33 +113,32 @@ function parseCronField(field: string, min: number, max: number): number[] {
 export function getNextRunTime(cron: string, fromDate?: Date): number {
   const schedule = parseCron(cron);
   const now = fromDate || new Date();
+  const from = now.getTime();
 
-  // 对齐到分钟边界，并从下一分钟开始查找，避免“当前分钟”被重复命中
-  const base = new Date(now);
-  base.setSeconds(0, 0);
-  const current = new Date(base);
+  // 按天推进再在当天内找时分：原来的「逐分钟搜 24 小时」对周/月表达式一定搜不到，
+  // 会退回 now+24h，导致每周任务变成每天触发。
+  for (let dayOffset = 0; dayOffset <= 366; dayOffset++) {
+    const day = new Date(now);
+    day.setHours(0, 0, 0, 0);
+    day.setDate(day.getDate() + dayOffset);
 
-  for (let minuteOffset = 1; minuteOffset <= 24 * 60; minuteOffset++) {
-    current.setTime(base.getTime() + minuteOffset * 60 * 1000);
-    
-    const m = current.getMinutes();
-    const h = current.getHours();
-    const d = current.getDate();
-    const mo = current.getMonth() + 1;
-    const w = current.getDay();
+    if (!schedule.month.includes(day.getMonth() + 1)) continue;
+    if (!schedule.day.includes(day.getDate())) continue;
+    if (!schedule.weekday.includes(day.getDay())) continue;
 
-    if (
-      schedule.minute.includes(m) &&
-      schedule.hour.includes(h) &&
-      schedule.day.includes(d) &&
-      schedule.month.includes(mo) &&
-      schedule.weekday.includes(w)
-    ) {
-      return current.getTime();
+    for (const h of schedule.hour) {
+      for (const m of schedule.minute) {
+        const candidate = new Date(day);
+        candidate.setHours(h, m, 0, 0);
+        if (candidate.getTime() > from) {
+          return candidate.getTime();
+        }
+      }
     }
   }
 
-  return now.getTime() + 24 * 60 * 60 * 1000; // 默认24小时后
+  // 366 天内都不成立（如 2 月 30 日）：退回 24 小时后，避免调度死循环
+  return from + 24 * 60 * 60 * 1000;
 }
 
 export class CronScheduler {

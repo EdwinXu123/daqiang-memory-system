@@ -199,18 +199,20 @@ export class MemoryStore {
   async addBatch(memories: (AddMemoryOptions & { type?: 'memory' | 'resource' | 'skill' })[]): Promise<string[]> {
     const now = Date.now();
 
+    // 注意：批量化跳过语义查重（0.92）与内容覆盖闸。跨批次查重依赖 add()，
+    // 需要查重的场景请逐条 add()；这里只保证字段与 add() 同形，避免 Arrow 写入报错。
     const entries = memories.map(options => ({
       id: crypto.randomUUID(),
       content: safety.sanitizeContent(options.content).value,
       embedding: options.embedding || new Array(1024).fill(0),
       score: options.score,
-      tags: options.tags ?? [],
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      sourceFragments: options.sourceFragments ?? [],
+      tags: options.tags?.length ? options.tags : [],
+      createdAt: now,
+      updatedAt: now,
+      sourceFragments: options.sourceFragments?.length ? options.sourceFragments : [],
       type: options.type ?? 'memory',
-      abstract: options.abstract || undefined,
-      overview: options.overview || undefined,
+      abstract: options.abstract || '',
+      overview: options.overview || '',
       isPermanent: options.isPermanent ?? false,
       validAt: options.validAt ?? now,
       invalidAt: options.invalidAt ?? 0,
