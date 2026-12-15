@@ -166,6 +166,9 @@ export class DreamLoop {
     let totalDemoted = 0;
     let totalDeleted = 0;
     const BATCH_SIZE = this.config.batchSize ?? 50;
+    // 游标是 >=（避免同毫秒碎片被跳过），所以同一批可能被重复取到。
+    // 本轮试过的 id 记下来，避免同一批无限循环；跨轮仍会重试。
+    const attemptedIds = new Set<string>();
 
     // ---- 硬性保护：防止 LanceDB 持续故障时进程永久挂死并占着锁 ----
     // 历史上出过：进程挂一夜、锁不释放、后续几天的做梦全被静默拒绝
@@ -201,6 +204,13 @@ export class DreamLoop {
           console.log(`[DreamLoop] getUndreamed 返回 ${fragments.length} 条（超 BATCH_SIZE=${BATCH_SIZE}），JS 层截断`);
           fragments = fragments.slice(0, BATCH_SIZE);
         }
+        // 游标 >= 带来的重复：本轮已试过的碎片不再重试
+        fragments = fragments.filter(f => !attemptedIds.has(f.id));
+        if (fragments.length === 0) {
+          console.log(`[DreamLoop] 游标处只剩本轮已处理过的碎片，结束本轮`);
+          break;
+        }
+        fragments.forEach(f => attemptedIds.add(f.id));
         this.eventLogger.queryFragments(fragments.length, Date.now() - queryStart);
 
         // prompt 长度保护：summarize 模板约 600 chars + 每条碎片约 200 chars

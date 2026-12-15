@@ -174,26 +174,47 @@ export class FragmentStore {
     const table = this.toTable(await this.db.getFragmentsTable());
     let filter = "is_dreamed = false AND is_failed = false AND is_expired = false";
     if (cursorTimestamp !== undefined) {
+      // after 用 >=：同一毫秒的碎片若被批大小截断，用 > 会永久跳过剩下那些。
+      // 已处理过的碎片会被 is_dreamed 过滤掉，重复取到的只是未处理的同毫秒兄弟。
+      // before 用 <=：反向翻页同理，宁可重复也不漏。
       filter += cursorDirection === "after"
-        ? ` AND timestamp > ${cursorTimestamp}`
+        ? ` AND timestamp >= ${cursorTimestamp}`
         : ` AND timestamp <= ${cursorTimestamp}`;
     }
-    const results = await table.query().where(filter).toArray();
-    const truncated = limit > 0 ? results.slice(0, limit) : results;
-    const fragments = this.parseFragments(truncated);
-    fragments.sort((a, b) => oldestFirst ? a.timestamp - b.timestamp : b.timestamp - a.timestamp);
-    return fragments;
+
+    // 两段式查询：先只投影 id/timestamp（列存，不读 embedding），排序截断后再回表取整行。
+    // 原来整表拉进内存再 slice，8876 条碎片每次都把 1024 维向量全读出来。
+    const meta = await table.query().where(filter).select(["id", "timestamp"]).toArray();
+    const ordered = meta
+      .map((r: Record<string, unknown>) => ({ id: String(r.id), timestamp: Number(r.timestamp) }))
+      .sort((a, b) => oldestFirst ? a.timestamp - b.timestamp : b.timestamp - a.timestamp);
+    const picked = limit > 0 ? ordered.slice(0, limit) : ordered;
+    if (picked.length === 0) return [];
+
+    const idList = picked.map(p => `'${this.escapeString(p.id)}'`).join(",");
+    const rows = await table.query().where(`id IN (${idList})`).toArray();
+    const byId = new Map<string, Record<string, unknown>>(rows.map((r: Record<string, unknown>) => [String(r.id), r]));
+
+    // 按排序后的顺序返回（回表查询不保证顺序）
+    return picked
+      .map(p => byId.get(p.id))
+      .filter((r): r is Record<string, unknown> => r !== undefined)
+      .map(r => this.parseFragments([r])[0]!);
   }
 
   async getUndreamedCount(): Promise<number> {
     const table = this.toTable(await this.db.getFragmentsTable());
-    const raw = await table.query().where("is_dreamed = false AND is_failed = false AND is_expired = false").toArray();
+    // 只投影 id，不把 embedding 拉出来
+    const raw = await table.query()
+      .where("is_dreamed = false AND is_failed = false AND is_expired = false")
+      .select(["id"])
+      .toArray();
     return raw.length;
   }
 
   async getFailedCount(): Promise<number> {
     const table = this.toTable(await this.db.getFragmentsTable());
-    const raw = await table.query().where("is_failed = true").toArray();
+    const raw = await table.query().where("is_failed = true").select(["id"]).toArray();
     return raw.length;
   }
 
@@ -201,7 +222,7 @@ export class FragmentStore {
     if (ids.length === 0) return;
     const table = this.toTable(await this.db.getFragmentsTable());
     try {
-      const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+      const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
       await table.update({ where: whereClause, values: { is_dreamed: false, is_failed: false } });
     } catch (e: any) {
       console.error(`[FragmentStore] resetDreamTags batch update failed:`, (e as Error).message);
@@ -213,7 +234,7 @@ export class FragmentStore {
   async markDreamed(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
     const table = this.toTable(await this.db.getFragmentsTable());
-    const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+    const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
     await table.update({ where: whereClause, values: { is_dreamed: true } });
     console.log(`[FragmentStore] markDreamed: ${ids.length} rows updated`);
     this.cache = null;
@@ -222,7 +243,7 @@ export class FragmentStore {
   async markFailed(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
     const table = this.toTable(await this.db.getFragmentsTable());
-    const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+    const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
     await table.update({ where: whereClause, values: { is_failed: true } });
     console.log(`[FragmentStore] markFailed: ${ids.length} rows updated`);
     this.cache = null;
@@ -242,7 +263,7 @@ export class FragmentStore {
 
   async getById(id: string): Promise<Fragment | null> {
     const table = this.toTable(await this.db.getFragmentsTable());
-    const results = await table.query().where(`id = '${id}'`).toArray();
+    const results = await table.query().where(`id = '${this.escapeString(id)}'`).toArray();
     const fragments = this.parseFragments(results);
     return fragments.length > 0 ? fragments[0] : null;
   }
@@ -340,7 +361,7 @@ export class FragmentStore {
     if (ids.length === 0) return;
     const table = this.toTable(await this.db.getFragmentsTable());
     try {
-      const whereClause = `id IN (${ids.map(id => `'${id}'`).join(',')})`;
+      const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
       await table.update({ where: whereClause, values: { is_expired: true } });
       console.log(`[FragmentStore] markExpired: ${ids.length} rows updated`);
     } catch (e: any) {
@@ -372,7 +393,7 @@ export class FragmentStore {
     const rawResults = await table.query().where("is_expired = true AND timestamp < " + cutoff).toArray();
     if (rawResults.length === 0) return 0;
     const ids = rawResults.map((r: Record<string, unknown>) => r.id as string);
-    const whereClause = `id IN (${ids.map((id: string) => `'${id}'`).join(', ')})`;
+    const whereClause = `id IN (${ids.map((id: string) => `'${this.escapeString(id)}'`).join(', ')})`;
     try {
       await table.delete(whereClause);
       console.log(`[FragmentStore] 物理删除 ${ids.length} 条过期碎片 (age >= ${cleanupAgeDays}天)`);
