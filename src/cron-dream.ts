@@ -199,15 +199,22 @@ async function runDream() {
     try {
       const nodePath = require("path");
       const { runMonthlyOptimize } = require("./maintenance/optimize");
-      const markerPath = nodePath.join(nodePath.dirname(config.dataDir), ".last_optimize");
-      const opt = await runMonthlyOptimize((ms as any).db, markerPath);
-      if (opt.ran) {
-        console.log(
-          "[cron-dream] 每月维护完成:",
-          opt.tables.map((t: any) => `${t.name}:${t.rowsBefore}→${t.rowsAfter}`).join(", ")
-        );
+      // 数据目录在 storage.dataDir（loadFixedConfig 的绝对路径）；config.dataDir 是不存在的字段，
+      // 直接 path.dirname(undefined) 会报 "path argument must be of type string"
+      const dataDir = (config as any).storage?.dataDir || (config as any).dataDir;
+      if (!dataDir) {
+        console.log("[cron-dream] 每月维护跳过: 配置里没有数据目录");
       } else {
-        console.log(`[cron-dream] 每月维护跳过: ${opt.skippedReason}`);
+        const markerPath = nodePath.join(nodePath.dirname(dataDir), ".last_optimize");
+        const opt = await runMonthlyOptimize((ms as any).db, markerPath);
+        if (opt.ran) {
+          console.log(
+            "[cron-dream] 每月维护完成:",
+            opt.tables.map((t: any) => `${t.name}:${t.rowsBefore}→${t.rowsAfter}`).join(", ")
+          );
+        } else {
+          console.log(`[cron-dream] 每月维护跳过: ${opt.skippedReason}`);
+        }
       }
     } catch (e: any) {
       console.warn("[cron-dream] 每月维护失败（不影响做梦）:", e.message);
