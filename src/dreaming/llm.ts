@@ -114,6 +114,7 @@ export class OpenClawLLM implements LLMClient {
   private baseURL: string;
   private apiKey: string;
   private apiType: string;
+  private fallback?: { model: string; baseURL: string; apiKey: string; apiType: string };
   private readonly requestTimeoutMs: number = parseInt(process.env.LLM_TIMEOUT_SEC || "0") * 1000;
 
   constructor(_config: OpenClawLLMConfig = {}) {
@@ -128,13 +129,35 @@ export class OpenClawLLM implements LLMClient {
     this.apiKey = process.env.LLM_API_KEY;
     this.apiType = baseUrl.includes("/anthropic") ? "anthropic-messages" : "openai-completions";
 
-    console.log(`[OpenClawLLM] 初始化: model=${this.model}, baseURL=${this.baseURL}`);
+    // 可选兜底模型：主模型限流/不可用时自动切过去（一般是本机小模型）
+    const fbBase = process.env.FALLBACK_LLM_BASE_URL;
+    const fbModel = process.env.FALLBACK_LLM_MODEL;
+    if (fbBase && fbModel) {
+      this.fallback = {
+        model: fbModel,
+        baseURL: fbBase.includes("/anthropic") ? fbBase : `${fbBase}/chat/completions`,
+        apiKey: process.env.FALLBACK_LLM_API_KEY || "local",
+        apiType: fbBase.includes("/anthropic") ? "anthropic-messages" : "openai-completions",
+      };
+    }
+
+    console.log(`[OpenClawLLM] 初始化: model=${this.model}, baseURL=${this.baseURL}${this.fallback ? `, fallback=${this.fallback.model}` : ""}`);
   }
 
   /**
-   * 调用主模型生成文本（带指数退避重试 + 429专项退避 + 全局超时）
+   * 调用主模型；429/网络错误/5xx 重试耗尽后自动回退到兜底模型
    */
   async complete(prompt: string, operation = "unknown"): Promise<string> {
+    try {
+      return await this.completeWith(this.model, this.baseURL, this.apiKey, this.apiType, prompt, operation);
+    } catch (error) {
+      if (!this.fallback) throw error;
+      console.warn(`[OpenClawLLM] 主模型(${this.model})不可用，回退到 ${this.fallback.model}: ${(error as Error).message.substring(0, 120)}`);
+      return await this.completeWith(this.fallback.model, this.fallback.baseURL, this.fallback.apiKey, this.fallback.apiType, prompt, `${operation}_fallback`);
+    }
+  }
+
+  private async completeWith(model: string, baseURL: string, apiKey: string, apiType: string, prompt: string, operation = "unknown"): Promise<string> {
     const maxRetries = 5;  // 最多5次重试
     const baseDelayMs = 1000;
     const globalTimeoutMs = 120000;  // 全局超时 2 分钟
@@ -157,14 +180,14 @@ export class OpenClawLLM implements LLMClient {
 
       const reqStart = Date.now();
       try {
-        const result = await this.doRequest(this.model, this.baseURL, this.apiKey, this.apiType, prompt, operation);
-        logApiCall(this.model, `${operation}_attempt${attempt}`, prompt.length, 200, Date.now() - reqStart);
+        const result = await this.doRequest(model, baseURL, apiKey, apiType, prompt, operation);
+        logApiCall(model, `${operation}_attempt${attempt}`, prompt.length, 200, Date.now() - reqStart);
         return result;
       } catch (error) {
         lastError = (error as Error).message || String(error);
         const statusCode = this.extractStatusCode(lastError);
         const isRetryable = this.isRetryableError(statusCode, lastError);
-        logApiCall(this.model, `${operation}_attempt${attempt}`, prompt.length, statusCode || lastError, Date.now() - reqStart, lastError.substring(0, 100));
+        logApiCall(model, `${operation}_attempt${attempt}`, prompt.length, statusCode || lastError, Date.now() - reqStart, lastError.substring(0, 100));
 
         if (isRetryable && attempt < maxRetries) {
           console.warn(`[OpenClawLLM] 主模型错误(${statusCode || "network"})，将重试: ${lastError.substring(0, 100)}`);
