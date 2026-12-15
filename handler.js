@@ -1,18 +1,17 @@
 /**
- * Save Fragment Hook - 实时监听 sessions 目录，碎片直接写入 Layer 4
+ * Save Fragment Hook - 从 OpenClaw SQLite 读对话，碎片直接写入 Layer 4
  *
- * 核心思路：
- * - 使用 fs.watchFile 轮询 sessions/*.jsonl 文件（fs.watch 在 macOS 下不可靠）
- * - 文件变化 → 立即读取 → 解析 user/assistant 消息 → 写入 LanceDB
- * - 防抖：同 session 1 秒内只处理一次
- * - 去重：写时查 LanceDB（持久层）+ SAVED_IDS（内存层）
- *
- * 注意：做梦触发完全由定时 cron 控制，hook 不负责触发逻辑
+ * 2026-10-25 改造：OpenClaw v2026.10.7 起 session 存储从 sessions/*.jsonl 换成 SQLite
+ * （~/.openclaw/agents/main/agent/openclaw-agent.sqlite 的 transcript_events 表）。
+ * 本 hook 改为轮询该表，event_json 明文 / event_zstd 用 zlib.zstdDecompressSync 解压。
+ * 解析出的消息格式与旧 jsonl 一致，过滤规则原样保留。
  */
 
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const zlib = require("zlib");
+const { DatabaseSync } = require("node:sqlite");
 
 let FragmentStore;
 let EmbeddingService;
@@ -20,34 +19,42 @@ let createLanceDBClient;
 let lancedbClient;
 
 // ===== 配置 =====
-const WATCH_DIR = "/Users/edwin/.openclaw/agents/main/sessions";
-const watchDebounceTimers = new Map();
+const AGENT_DB = "/Users/edwin/.openclaw/agents/main/agent/openclaw-agent.sqlite";
+const POLL_INTERVAL_MS = 5000;
 const PROCESSING_FILES = new Set();
-const WATCHED_FILES = new Set(); // 已订阅监听的文件，防止重复监听
 const SAVED_IDS = new Set();
 const SAVED_ID_QUEUE = [];
 const MAX_SAVED_IDS = 50000;
 const lastProcessedTimestamp = new Map();
 const TIMESTAMP_FILE = path.join(__dirname, "last_processed_timestamp.json");
+const SUMMARY_MARK_FILE = path.join(__dirname, "summarized_sessions.json");
+let summaryUnsupportedWarned = false;
 const MEMORY_SYSTEM_ROOT = "/Users/edwin/Project/memory-system";
-const SESSION_END_TIMEOUT_MS = 60 * 60 * 1000; // 60 分钟无新消息 = session 结束
+const SESSION_END_TIMEOUT_MS = 60 * 60 * 1000;
 let embeddingServiceSingleton = null;
-let lastWriteTimestamp = new Map(); // 记录每个文件的最后写入时间
+const lastWriteTimestamp = new Map();
 
-// 加载上次保存的时间戳（持久化，重启后恢复）
 function loadLastProcessedTimestamp() {
   try {
     if (fs.existsSync(TIMESTAMP_FILE)) {
       const data = JSON.parse(fs.readFileSync(TIMESTAMP_FILE, 'utf8'));
-      Object.entries(data).forEach(([k, v]) => lastProcessedTimestamp.set(k, v));
-      process.stderr.write(`[SF] 已从文件恢复 ${lastProcessedTimestamp.size} 个文件的时间戳\n`);
+      let migrated = 0;
+      Object.entries(data).forEach(([k, v]) => {
+        let key = k;
+        if (k.includes("/sessions/") || k.endsWith(".jsonl")) {
+          key = path.basename(k, ".jsonl");
+          migrated++;
+        }
+        lastProcessedTimestamp.set(key, v);
+      });
+      process.stderr.write(`[SF] 已恢复 ${lastProcessedTimestamp.size} 个 session 时间戳（迁移 ${migrated} 个旧 key）\n`);
+      if (migrated > 0) saveLastProcessedTimestamp();
     }
   } catch (e) {
     process.stderr.write(`[SF] 加载时间戳失败: ${e.message}\n`);
   }
 }
 
-// 保存时间戳到文件
 function saveLastProcessedTimestamp() {
   try {
     const obj = {};
@@ -58,7 +65,6 @@ function saveLastProcessedTimestamp() {
   }
 }
 
-// 启动时恢复
 loadLastProcessedTimestamp();
 
 function rememberSavedId(id) {
@@ -78,73 +84,123 @@ function getEmbeddingService() {
   return embeddingServiceSingleton;
 }
 
-/**
- * 初始化文件轮询监听（fs.watchFile，1秒轮询间隔）
- * 使用 fs.watchFile 而不是 fs.watch，因为 macOS 下 FSEvents 不可靠
- * 每次调用都扫描目录，新 session 文件也会被监听
- */
-function initFileWatcher() {
-  let sessionFiles = [];
+// ===== SQLite 数据源 =====
+
+function openAgentDb() {
+  return new DatabaseSync(AGENT_DB, { readOnly: true });
+}
+
+function listSessions(db) {
   try {
-    sessionFiles = fs.readdirSync(WATCH_DIR).filter(f => f.endsWith('.jsonl'));
+    return db.prepare(`
+      SELECT session_id, MAX(created_at) AS last_ts, COUNT(*) AS n
+      FROM transcript_events
+      GROUP BY session_id
+    `).all();
   } catch (e) {
-    process.stderr.write(`[SF] 无法读取 sessions 目录: ${e.message}\n`);
-    return;
+    process.stderr.write(`[SF] 查询 session 列表失败: ${e.message}\n`);
+    return [];
   }
-
-  for (const file of sessionFiles) {
-    const filePath = path.join(WATCH_DIR, file);
-    startWatching(filePath);
-  }
-
-  process.stderr.write(`[SF] fs.watchFile 已监听 ${sessionFiles.length} 个 session 文件\n`);
 }
 
-function startWatching(filePath) {
-  if (WATCHED_FILES.has(filePath)) return; // 已监听则跳过
-  WATCHED_FILES.add(filePath);
+function cleanContent(content) {
+  content = content
+    .replace(/Conversation info \(untrusted metadata\):\s*```json[\s\S]*?```\s*/gi, "")
+    .replace(/Sender \(untrusted metadata\):\s*```json[\s\S]*?```\s*/gi, "")
+    .replace(/\[message_id:\s*om_[^\]]+\]\s*/gi, "")
+    .replace(/^`?json\s*$/gim, "")
+    .trim();
+  content = content.replace(/^\s*徐涛:\s*/, "").trim();
+  return content;
+}
 
-  // 使用 poll 模式，1秒间隔
-  fs.watchFile(filePath, { interval: 1000, persistent: true }, (curr, prev) => {
-    // 文件大小增加或有内容变化
-    if (curr.size > prev.size) {
-      // 更新最后写入时间
-      lastWriteTimestamp.set(filePath, Date.now());
+function isNoise(content) {
+  if (content.length < 1) return true;
+  if (/^\s*System \(untrusted\):/.test(content)) return true;
+  if (/^\s*\[Queued/.test(content)) return true;
+  if (/^\s*\[message_id:/.test(content)) return true;
+  if (/^\s*A new session was started/.test(content)) return true;
+  if (/^\s*Read HEARTBEAT\.md if it exists\.?\s*$/i.test(content)) return true;
+  if (/^\s*HEARTBEAT(?:_OK)?\s*$/i.test(content)) return true;
+  if (/^\s*\[HEARTBEAT(?:_OK)?\]\s*$/i.test(content)) return true;
+  return false;
+}
 
-      if (watchDebounceTimers.has(filePath)) {
-        clearTimeout(watchDebounceTimers.get(filePath));
+function parseTranscriptFromDb(db, sessionId, sinceMs) {
+  let rows;
+  try {
+    rows = db.prepare(`
+      SELECT seq, created_at, event_json, event_zstd
+      FROM transcript_events
+      WHERE session_id = ? AND created_at > ?
+      ORDER BY seq ASC
+    `).all(sessionId, sinceMs || 0);
+  } catch (e) {
+    process.stderr.write(`[SF] 查询 ${sessionId} 失败: ${e.message}\n`);
+    return [];
+  }
+
+  const messages = [];
+  for (const row of rows) {
+    let text = null;
+    if (row.event_json) {
+      text = row.event_json;
+    } else if (row.event_zstd) {
+      try {
+        text = zlib.zstdDecompressSync(Buffer.from(row.event_zstd)).toString("utf8");
+      } catch (e) {
+        process.stderr.write(`[SF] zstd 解压失败 seq=${row.seq}: ${e.message}\n`);
+        continue;
       }
-      watchDebounceTimers.set(filePath, setTimeout(() => {
-        watchDebounceTimers.delete(filePath);
-        processFile(filePath);
-      }, 1000));
     }
-  });
+    if (!text) continue;
+
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { continue; }
+    if (parsed.type !== "message" || !parsed.message) continue;
+
+    const role = parsed.message.role;
+    if (typeof role !== "string" || (role !== "user" && role !== "assistant")) continue;
+
+    let content = parsed.message.content;
+    if (Array.isArray(content)) {
+      let t = "";
+      for (const item of content) {
+        if (item.type === "text" && item.text) t += item.text + "\n";
+      }
+      content = t.trim();
+    } else if (typeof content === "object" && content !== null) {
+      content = content.text || "";
+    }
+    if (typeof content !== "string" || content.length < 1) continue;
+
+    content = cleanContent(content);
+    if (isNoise(content)) continue;
+
+    const tsRaw = parsed.timestamp || (parsed.message && parsed.message.timestamp);
+    const parsedTs = tsRaw ? new Date(tsRaw).getTime() : NaN;
+    const timestampMs = Number.isFinite(parsedTs) ? parsedTs : Number(row.created_at);
+
+    messages.push({ role, content, timestampMs });
+  }
+
+  return messages;
 }
 
-/**
- * 处理单个 transcript 文件（增量：只读上次之后的增量）
- */
-async function processFile(filePath) {
-  if (PROCESSING_FILES.has(filePath)) return;
-  PROCESSING_FILES.add(filePath);
+async function processSession(db, sessionId) {
+  if (PROCESSING_FILES.has(sessionId)) return;
+  PROCESSING_FILES.add(sessionId);
 
-  const lastTs = lastProcessedTimestamp.get(filePath) || 0;
+  const lastTs = lastProcessedTimestamp.get(sessionId) || 0;
 
   try {
-    const messages = parseTranscriptFromFile(filePath);
-    if (messages.length === 0) {
-      PROCESSING_FILES.delete(filePath);
-      return;
-    }
+    const newMessages = parseTranscriptFromDb(db, sessionId, lastTs);
+    if (newMessages.length === 0) return;
 
-    const newMessages = messages.filter(m => m.timestampMs > lastTs);
-    if (newMessages.length === 0) {
-      PROCESSING_FILES.delete(filePath);
-      return;
-    }
-
-    const sessionKey = path.basename(filePath, ".jsonl");
+    // 先记住上一轮活动时间：会话摘要要判断「距上次消息 ≥1 小时」，
+    // 如果先写 lastWriteTimestamp 再判断，永远是刚写过 → 摘要永远不会触发。
+    const prevLastWrite = lastWriteTimestamp.get(sessionId) || 0;
+    lastWriteTimestamp.set(sessionId, Date.now());
 
     let savedCount = 0;
     let maxTs = lastTs;
@@ -152,7 +208,6 @@ async function processFile(filePath) {
     for (const msg of newMessages) {
       const content = msg.content;
       const ts = msg.timestampMs;
-
       if (ts > maxTs) maxTs = ts;
 
       if (msg.role === "user") {
@@ -168,7 +223,7 @@ async function processFile(filePath) {
         if (/^\s*\{[\s\S]*"message_id"[\s\S]*\}\s*$/i.test(content)) continue;
         if (content.length < 1) continue;
 
-        const savedId = await saveFragment(content, "user", sessionKey, ts);
+        const savedId = await saveFragment(content, "user", sessionId, ts);
         if (savedId) savedCount++;
 
       } else if (msg.role === "assistant") {
@@ -181,100 +236,24 @@ async function processFile(filePath) {
           continue;
         }
 
-        const savedId = await saveFragment(content, "assistant", sessionKey, ts);
+        const savedId = await saveFragment(content, "assistant", sessionId, ts);
         if (savedId) savedCount++;
       }
     }
 
-    process.stderr.write(`[SF] 增量 sk=${sessionKey} 新消息${newMessages.length}条 保存=${savedCount}\n`);
+    if (savedCount > 0) {
+      process.stderr.write(`[SF] 增量 sk=${sessionId.slice(0, 8)} 新消息${newMessages.length}条 保存=${savedCount}\n`);
+    }
 
-    // 更新最大时间戳并持久化
-    lastProcessedTimestamp.set(filePath, maxTs);
+    lastProcessedTimestamp.set(sessionId, maxTs);
     saveLastProcessedTimestamp();
 
-    // 检测 session 是否结束（10 分钟无新消息）
-    checkAndSummarizeSession(filePath, sessionKey, messages);
+    await checkAndSummarizeSession(sessionId, newMessages, prevLastWrite);
   } catch (error) {
-    process.stderr.write(`[SF] processFile 失败: ${error.message}\n`);
+    process.stderr.write(`[SF] processSession 失败 ${sessionId.slice(0, 8)}: ${error.message}\n`);
   } finally {
-    PROCESSING_FILES.delete(filePath);
+    PROCESSING_FILES.delete(sessionId);
   }
-}
-
-/**
- * 解析指定 transcript 文件，返回所有有效消息（按时间升序）
- */
-function parseTranscriptFromFile(filePath) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, "utf8");
-  } catch (e) {
-    return [];
-  }
-
-  const lines = raw.split("\n").filter(l => l.trim());
-  const messages = [];
-
-  for (const line of lines) {
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed.type !== "message" || !parsed.message) continue;
-      const msgRole = parsed.message.role;
-      if (typeof msgRole !== 'string' || (msgRole !== 'user' && msgRole !== 'assistant')) continue;
-
-      let content = parsed.message.content;
-      if (Array.isArray(content)) {
-        let text = "";
-        for (const item of content) {
-          if (item.type === "text" && item.text) text += item.text + "\n";
-        }
-        content = text.trim();
-      } else if (typeof content === "object" && content !== null) {
-        content = content.text || "";
-      }
-
-      if (typeof content !== "string" || content.length < 1) continue;
-
-      content = content
-        .replace(/Conversation info \(untrusted metadata\):\s*```json[\s\S]*?```\s*/gi, "")
-        .replace(/Sender \(untrusted metadata\):\s*```json[\s\S]*?```\s*/gi, "")
-        .replace(/\[message_id:\s*om_[^\]]+\]\s*/gi, "")
-        .replace(/^`?json\s*$/gim, "")
-        .trim();
-
-      content = content.replace(/^\s*徐涛:\s*/, "").trim();
-
-      if (content.length < 1) continue;
-      if (/^\s*System \(untrusted\):/.test(content)) continue;
-      if (/^\s*\[Queued/.test(content)) continue;
-      if (/^\s*\[message_id:/.test(content)) continue;
-      if (/^\s*A new session was started/.test(content)) continue;
-      if (
-        /^\s*Read HEARTBEAT\.md if it exists\.?\s*$/i.test(content) ||
-        /^\s*HEARTBEAT(?:_OK)?\s*$/i.test(content) ||
-        /^\s*\[HEARTBEAT(?:_OK)?\]\s*$/i.test(content)
-      ) {
-        continue;
-      }
-
-      const parsedTimestampMs = parsed.message.timestamp
-        ? new Date(parsed.message.timestamp).getTime()
-        : NaN;
-      const timestampMs = Number.isFinite(parsedTimestampMs) ? parsedTimestampMs : Date.now();
-      if (!Number.isFinite(parsedTimestampMs) && parsed.message.timestamp) {
-        process.stderr.write(`[SF] 非法时间戳，使用当前时间兜底: ${String(parsed.message.timestamp)}\n`);
-      }
-      messages.push({
-        role: parsed.message.role,
-        content,
-        timestampMs
-      });
-    } catch {
-      continue;
-    }
-  }
-
-  return messages;
 }
 
 // ===== 辅助函数 =====
@@ -295,22 +274,15 @@ async function ensureDb() {
   }
 }
 
-/**
- * 保存单条消息到 LanceDB
- */
 async function saveFragment(content, role, sessionKey, timestamp) {
   const db = await ensureDb();
   if (!db) return;
 
   const dedupeKey = `${timestamp}|${role}|${content}`;
   const id = "ex_" + crypto.createHash("sha256").update(dedupeKey, "utf8").digest("hex");
-  const taggedContent = role === "user"
-    ? `USER: ${content}`
-    : `ASSISTANT: ${content}`;
+  const taggedContent = role === "user" ? `USER: ${content}` : `ASSISTANT: ${content}`;
 
-  if (SAVED_IDS.has(id)) {
-    return;
-  }
+  if (SAVED_IDS.has(id)) return;
 
   try {
     const table = await db.getFragmentsTable();
@@ -319,9 +291,7 @@ async function saveFragment(content, role, sessionKey, timestamp) {
       rememberSavedId(id);
       return;
     }
-  } catch (e) {
-    // 查询失败，继续保存
-  }
+  } catch (e) { /* 查询失败，继续保存 */ }
 
   const fragmentStore = new FragmentStore(db);
   const embeddingService = getEmbeddingService();
@@ -348,146 +318,142 @@ async function saveFragment(content, role, sessionKey, timestamp) {
   }
 
   const savedId = await fragmentStore.add({
-    id,
-    content: taggedContent,
-    embedding,
-    sessionId: sessionKey,
-    from: role,
-    agent: "openclaw",
-    tags: [],
-    timestamp
+    id, content: taggedContent, embedding,
+    sessionId: sessionKey, from: role, agent: "openclaw", tags: [], timestamp
   });
 
   rememberSavedId(id);
   return savedId;
 }
 
-/**
- * 检测 session 是否结束（10分钟无新消息），生成摘要
- */
-async function checkAndSummarizeSession(filePath, sessionKey, allMessages) {
+// ===== 会话摘要 =====
+
+function loadSummarizedSessions() {
   try {
-    const lastWrite = lastWriteTimestamp.get(filePath) || 0;
-    const timeSinceLastWrite = Date.now() - lastWrite;
+    if (fs.existsSync(SUMMARY_MARK_FILE)) {
+      return JSON.parse(fs.readFileSync(SUMMARY_MARK_FILE, "utf8")) || {};
+    }
+  } catch (e) { /* ignore */ }
+  return {};
+}
 
-    // 如果距离上次写入不到 10 分钟，不触发
-    if (timeSinceLastWrite < SESSION_END_TIMEOUT_MS) return;
+function markSummarized(sessionId) {
+  try {
+    const d = loadSummarizedSessions();
+    d[sessionId] = Date.now();
+    fs.writeFileSync(SUMMARY_MARK_FILE, JSON.stringify(d), "utf8");
+  } catch (e) {
+    process.stderr.write(`[SF] 写摘要标记失败: ${e.message}\n`);
+  }
+}
 
-    // 至少要有 3 条消息才算一个有意义的 session
+async function checkAndSummarizeSession(sessionId, allMessages, prevLastWrite = 0) {
+  try {
+    // 会话结束判定：距离上一条消息 ≥1 小时（用上一轮的活动时间，不是本轮刚写的时间）
+    if (Date.now() - prevLastWrite < SESSION_END_TIMEOUT_MS) return;
     if (allMessages.length < 3) return;
 
-    // 获取有效消息（排除系统消息）
+    const done = loadSummarizedSessions();
+    if (done[sessionId]) return;
+
     const validMessages = allMessages.filter(m => {
       if (!m.content || m.content.length < 5) return false;
       if (m.content.includes('HEARTBEAT')) return false;
       if (m.content.includes('System (untrusted)')) return false;
       return true;
     });
-
     if (validMessages.length < 3) return;
 
-    // 检查是否已经生成过摘要（避免重复）
-    const summaryMarker = validMessages.find(m =>
-      m.content.includes('SESSION_SUMMARY_MARKER')
-    );
-    if (summaryMarker) return; // 已有摘要，跳过
-
-    // 构建摘要用的消息列表
     const summaryMessages = validMessages.map(m => ({
-      role: m.role,
-      text: m.content,
-      timestamp: m.timestampMs
+      role: m.role, text: m.content, timestamp: m.timestampMs
     }));
 
     const startTime = validMessages[0].timestampMs;
     const endTime = validMessages[validMessages.length - 1].timestampMs;
     const durationSecs = Math.round((endTime - startTime) / 1000);
 
-    // 调用记忆系统的 generateSessionSummary
     const memorySystem = require(path.join(MEMORY_SYSTEM_ROOT, "dist", "index.js"));
     const ms = await memorySystem.getMemorySystem();
 
-    const result = await ms.generateSessionSummary(
-      summaryMessages,
-      sessionKey,
-      durationSecs,
-      startTime
-    );
+    // MemorySystem 目前没有 generateSessionSummary（src/ 里 0 命中），直接调用会 TypeError。
+    // 这里先探测再调，避免每轮都抛异常被吞掉；要启用会话摘要需先在 MemorySystem 里实现该方法。
+    if (typeof ms.generateSessionSummary !== "function") {
+      if (!summaryUnsupportedWarned) {
+        summaryUnsupportedWarned = true;
+        process.stderr.write("[SF] MemorySystem 未实现 generateSessionSummary，跳过会话摘要（只提示一次）\n");
+      }
+      return;
+    }
 
-    // 不要在这里 ms.close()！
-    // getMemorySystem() 返回的是全局单例，close() 会把 db.conn 置空，
-    // 之后所有走单例的调用都会 failed: Not connected（曾导致 50 次摘要写入失败，
-    // 每重启一次只能成功写 1 条）。hook 是常驻进程，连接就该一直开着。
-
+    // 不 close ms：getMemorySystem() 是全局单例，close() 会把连接置空，
+    // 之后 hook 里所有走单例的写入都会 Not connected（见提交 f6a6b0a 的教训）。
+    const result = await ms.generateSessionSummary(summaryMessages, sessionId, durationSecs, startTime);
     if (result) {
-      process.stderr.write(`[SF] Session 摘要生成: sk=${sessionKey} 消息${validMessages.length}条 摘要="${result.summary.substring(0, 60)}..."\n`);
-
-      // 在文件末尾追加摘要标记（避免重复生成）
-      const marker = `\nSESSION_SUMMARY_MARKER\n{"summary":"${result.summary.replace(/"/g, '\\"')}","topics":[${result.topics.map(t => `"${t}"`).join(',')}],"isImportant":${result.isImportant}}\n`;
-      fs.appendFileSync(filePath, marker, 'utf8');
+      markSummarized(sessionId);
+      process.stderr.write(`[SF] Session 摘要生成: sk=${sessionId.slice(0, 8)} 消息${validMessages.length}条\n`);
     }
   } catch (error) {
     process.stderr.write(`[SF] Session 摘要生成失败: ${error.message}\n`);
   }
 }
 
-// ===== OpenClaw Hook 入口 =====
+// ===== 轮询主循环 =====
 
-// 首次加载时初始化一次（启动时 session 文件可能还不存在）
-initFileWatcher();
+let pollRunning = false;
+
+async function pollOnce() {
+  if (pollRunning) return;
+  pollRunning = true;
+  let db;
+  try {
+    db = openAgentDb();
+    const sessions = listSessions(db);
+    for (const s of sessions) {
+      const last = lastProcessedTimestamp.get(s.session_id) || 0;
+      if (Number(s.last_ts) > last) {
+        await processSession(db, s.session_id);
+      }
+    }
+  } catch (e) {
+    process.stderr.write(`[SF] 轮询失败: ${e.message}\n`);
+  } finally {
+    if (db) { try { db.close(); } catch (e) {} }
+    pollRunning = false;
+  }
+}
 
 const handler = async (event) => {
-  // 每次消息事件都重新扫描目录，发现新 session 文件立即监听
-  initFileWatcher();
+  await pollOnce();
 };
 
 module.exports = handler;
 
-// ===== 启动时批量回填未处理 session =====
 async function backfillAllSessions() {
-  let sessionFiles = [];
-  try {
-    sessionFiles = fs.readdirSync(WATCH_DIR).filter(f => f.endsWith('.jsonl') && !f.endsWith('.trajectory.jsonl'));
-  } catch (e) {
-    process.stderr.write(`[SF] 无法读取 sessions 目录: ${e.message}\n`);
-    return;
-  }
-
+  let db;
   let processed = 0;
-  for (const file of sessionFiles) {
-    const filePath = path.join(WATCH_DIR, file);
-    if (lastProcessedTimestamp.has(filePath)) continue;
-    await processFile(filePath);
-    processed++;
-  }
-  process.stderr.write(`[SF] 启动回填: 扫描了 ${sessionFiles.length} 个 session，回填了 ${processed} 个\n`);
-}
-
-// ===== 周期性兜底扫描（每30分钟全量检查一次）=====
-setInterval(async () => {
-  let scanned = 0, processed = 0;
   try {
-    const sessionFiles = fs.readdirSync(WATCH_DIR).filter(f => f.endsWith('.jsonl') && !f.endsWith('.trajectory.jsonl'));
-    for (const file of sessionFiles) {
-      const filePath = path.join(WATCH_DIR, file);
-      scanned++;
-      if (!lastProcessedTimestamp.has(filePath)) {
-        await processFile(filePath);
+    db = openAgentDb();
+    const sessions = listSessions(db);
+    for (const s of sessions) {
+      const last = lastProcessedTimestamp.get(s.session_id) || 0;
+      if (Number(s.last_ts) > last) {
+        await processSession(db, s.session_id);
         processed++;
       }
     }
-    if (processed > 0) {
-      process.stderr.write(`[SF] 周期扫描: ${scanned} 个 session，发现 ${processed} 个未处理\n`);
-    }
+    process.stderr.write(`[SF] 启动回填: 扫描 ${sessions.length} 个 session，回填 ${processed} 个\n`);
   } catch (e) {
-    process.stderr.write(`[SF] 周期扫描失败: ${e.message}\n`);
+    process.stderr.write(`[SF] 启动回填失败: ${e.message}\n`);
+  } finally {
+    if (db) { try { db.close(); } catch (e) {} }
   }
-}, 30 * 60 * 1000);
+}
 
-// ===== 启动流程 =====
+setInterval(async () => { await pollOnce(); }, 30 * 60 * 1000);
+
 (async () => {
-  loadLastProcessedTimestamp();
   await ensureDb();
-  initFileWatcher();
   await backfillAllSessions();
+  setInterval(pollOnce, POLL_INTERVAL_MS);
+  process.stderr.write(`[SF] SQLite 轮询已启动（每 ${POLL_INTERVAL_MS / 1000} 秒）\n`);
 })();
