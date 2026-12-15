@@ -6,7 +6,7 @@ function mem(partial: Partial<Memory> & { id: string; content: string }): Memory
     embedding: new Array(8).fill(0),
     score: 5,
     tags: [],
-    createdAt: Date.now(),
+    createdAt: Date.now() - 10 * 86400_000, // 默认「旧」记忆：超过 3 天的最低年龄
     updatedAt: Date.now(),
     sourceFragments: [],
     ...partial,
@@ -75,6 +75,18 @@ describe("resolveSuperseded", () => {
 
     const same = mem({ id: "same-1", content: "X", embedding: vec(1) });
     expect(await svc.resolveSuperseded([same], [same])).toEqual([]);
+    expect(llm.complete).not.toHaveBeenCalled();
+  });
+
+  it("太新的旧记忆和对话流水账不配对（防误杀）", async () => {
+    const llm = { complete: jest.fn() };
+    const svc = new DreamingService(llm as any);
+
+    const fresh = mem({ id: "fresh", content: "公司在北京", embedding: vec(1), createdAt: Date.now() - 3600_000 });
+    const log = mem({ id: "log", content: "USER: 已重启。\nASSISTANT: 线上库验证过了……", embedding: vec(1) });
+    const newMem = mem({ id: "new-1", content: "公司搬到深圳", embedding: vec(1) });
+
+    expect(await svc.resolveSuperseded([newMem], [fresh, log])).toEqual([]);
     expect(llm.complete).not.toHaveBeenCalled();
   });
 

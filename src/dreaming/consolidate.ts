@@ -465,13 +465,22 @@ export class DreamingService {
   async resolveSuperseded(
     newMemories: Memory[],
     existingMemories: Memory[],
-    options: { minSimilarity?: number; maxPairs?: number } = {}
+    options: { minSimilarity?: number; maxPairs?: number; minAgeMs?: number } = {}
   ): Promise<{ id: string; reason: string }[]> {
-    const minSim = options.minSimilarity ?? 0.80;
+    const minSim = options.minSimilarity ?? 0.85;
     const maxPairs = options.maxPairs ?? 30;
+    const minAgeMs = options.minAgeMs ?? 3 * 86400_000;
 
+    // 只拿「像事实」的旧记忆当候选：
+    // - 对话流水账（USER:/ASSISTANT: 开头）不是事实，误杀代价大于收益
+    // - 太新的旧记忆不算「旧」，刚写进去就被判失效几乎必是误判
+    const now = Date.now();
     const candidates = existingMemories.filter(
-      m => !m.isPermanent && !m.invalidAt && m.embedding && m.embedding.length > 0
+      m => !m.isPermanent
+        && !m.invalidAt
+        && m.embedding && m.embedding.length > 0
+        && !isConversationLog(m.content)
+        && now - (m.createdAt || 0) >= minAgeMs
     );
     if (candidates.length === 0 || newMemories.length === 0) return [];
 
@@ -831,6 +840,14 @@ export class DreamingService {
 
     return 5; // 默认中等分
   }
+}
+
+/**
+ * 对话流水账（USER:/ASSISTANT: 开头的整段对话）不是可失效的「事实」。
+ */
+function isConversationLog(content: string): boolean {
+  const c = (content || "").trimStart();
+  return /^(USER|用户|ASSISTANT|助手)\s*[:：]/.test(c);
 }
 
 /**
