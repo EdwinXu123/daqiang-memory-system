@@ -212,6 +212,18 @@ async function runDream() {
             "[cron-dream] 每月维护完成:",
             opt.tables.map((t: any) => `${t.name}:${t.rowsBefore}→${t.rowsAfter}`).join(", ")
           );
+
+          // 180 天归档复审：只报告 + 续期，不删除任何数据
+          try {
+            const review = await ms.reviewArchivedMemories();
+            if (review.due > 0) {
+              console.log(
+                `[cron-dream] 归档复审: 到期 ${review.due} 条（${review.referenced} 条期间被取用过），已续期 ${review.renewed} 条`
+              );
+            }
+          } catch (e: any) {
+            console.warn("[cron-dream] 归档复审失败（不影响做梦）:", e.message);
+          }
         } else {
           console.log(`[cron-dream] 每月维护跳过: ${opt.skippedReason}`);
         }

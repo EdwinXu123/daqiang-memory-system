@@ -927,6 +927,14 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
    * 需要热更新时重新创建 MemorySystem（或直接重启 gateway）。
    */
 
+  /**
+   * 180 天归档复审：只报告 + 续期，不删除（详见 ArchiveStore.reviewDueArchives）
+   */
+  async reviewArchivedMemories(): Promise<{ due: number; referenced: number; renewed: number }> {
+    this.ensureInitialized();
+    return this.archives.reviewDueArchives();
+  }
+
   private isDreamProcessRunning(): boolean {
     if (Date.now() < this.dreamSpawnGuardUntil) return true;
     return isDreamRunning(this.config.storage.lockFilePath);

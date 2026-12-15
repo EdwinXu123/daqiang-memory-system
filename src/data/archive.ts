@@ -160,6 +160,68 @@ export class ArchiveStore {
   }
 
   /**
+   * 180 天到期复审：只报告 + 续期，从不删除。
+   *
+   * L3 是冷存储：归档时记下 nextReviewAt = 降级日 + 180 天。到期时：
+   * - lastReferenced > demotedAt → 冷藏期间确实被检索取用过，单独统计
+   * - 无论是否被用过，都把 nextReviewAt 推到下一个 180 天（不删任何数据）
+   * 是否要自动清理由人看报告后决定，代码不替人做不可逆的事。
+   */
+  async reviewDueArchives(
+    opts: { now?: number; graceDays?: number; dryRun?: boolean } = {}
+  ): Promise<{ due: number; referenced: number; renewed: number }> {
+    const now = opts.now ?? Date.now();
+    const graceDays = opts.graceDays ?? 180;
+    const table = await this.db.getArchiveTable();
+
+    let rows: any[] = [];
+    try {
+      // 列名大小写敏感，必须加反引号
+      rows = await (table as any).query().where(`\`nextReviewAt\` <= ${now}`).toArray();
+    } catch (e) {
+      console.warn(`[ArchiveStore] 复审查询失败: ${(e as Error).message}`);
+      return { due: 0, referenced: 0, renewed: 0 };
+    }
+
+    if (rows.length === 0) {
+      return { due: 0, referenced: 0, renewed: 0 };
+    }
+
+    // 归档时 lastReferenced = demotedAt；被检索命中过才会被 updateReferenceTime 推高
+    const referenced = rows.filter(r => Number(r.lastReferenced) > Number(r.demotedAt)).length;
+
+    let renewed = 0;
+    if (!opts.dryRun) {
+      const nextReviewAt = now + graceDays * 24 * 60 * 60 * 1000;
+      const ids = rows.map(r => String(r.id));
+
+      // 分批更新，避免一次 IN 列表过长
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100);
+        const idList = chunk.map(id => `'${this.escapeString(id)}'`).join(",");
+        try {
+          await (table as any).update({
+            where: `id IN (${idList})`,
+            // Int64 用字符串写，避免 BigInt 不被 toSQL 支持
+            valuesSql: { nextReviewAt: String(nextReviewAt) }
+          });
+          renewed += chunk.length;
+        } catch (e) {
+          console.warn(`[ArchiveStore] 复审续期失败(${chunk.length} 条): ${(e as Error).message}`);
+        }
+      }
+      this.cache = null;
+    }
+
+    console.log(
+      `[ArchiveStore] 180 天复审：到期 ${rows.length} 条，其中 ${referenced} 条冷藏期间被取用过；` +
+      (opts.dryRun ? "dry-run 未写入" : `已续期 ${renewed} 条（不删除任何数据）`)
+    );
+
+    return { due: rows.length, referenced, renewed };
+  }
+
+  /**
    * 删除归档
    */
   async delete(id: string): Promise<void> {
@@ -271,6 +333,7 @@ export class ArchiveStore {
       originalScore: Number(r.originalScore) || 0,
       demotedAt: Number(r.demotedAt),
       lastReferenced: Number(r.lastReferenced),
+      nextReviewAt: Number(r.nextReviewAt) || 0,
       sourceFragments: this.parseSourceFragments(r.sourceFragments),
       agent: r.agent ?? "unknown"
     } as ArchivedMemory));
