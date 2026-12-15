@@ -250,10 +250,21 @@ export class MemoryStore {
     const table = await this.db.getMemoryTable();
     memory.updatedAt = Date.now();
     const safeId = this.escapeString(memory.id);
-    await table.update({
-      where: `id = '${safeId}'`,
-      values: memory
-    } as any);
+    // 只更新标量列：values 走 toSQL，Float32Array(embedding) 和数组列都会直接抛
+    // "Unsupported value type"；LanceDB 的 update 本身也不支持数组列。
+    // 要改 embedding 只能 delete + add（会换 id）或 mergeInsert。
+    const valuesSql: Record<string, string> = {
+      content: `'${this.escapeString(memory.content ?? "")}'`,
+      score: String(Number(memory.score) || 0),
+      type: `'${this.escapeString(memory.type ?? "")}'`,
+      abstract: `'${this.escapeString(memory.abstract ?? "")}'`,
+      overview: `'${this.escapeString(memory.overview ?? "")}'`,
+      isPermanent: memory.isPermanent ? "true" : "false",
+      validAt: String(Number(memory.validAt) || 0),
+      invalidAt: String(Number(memory.invalidAt) || 0),
+      updatedAt: String(memory.updatedAt),
+    };
+    await table.update({ where: `id = '${safeId}'`, valuesSql } as any);
   }
 
   async delete(id: string): Promise<void> {

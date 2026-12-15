@@ -135,7 +135,10 @@ export class LanceDBClient {
     schema: Schema,
     dummyData: Record<string, unknown>[]
   ): Promise<Table> {
-    const table = await this.conn!.createTable(tableName, dummyData);
+    // 必须带显式 schema：从 dummy 行推断会把 embedding 建成 List<Float64>，
+    // 之后既建不出向量索引、写入也不匹配（LanceDB 实测）
+    const arrow = makeArrowTable(dummyData as any[], { schema });
+    const table = await this.conn!.createTable(tableName, arrow);
     await table.delete("id = '00000000-0000-0000-0000-000000000000'");
     return table;
   }
@@ -159,52 +162,25 @@ export class LanceDBClient {
         this.tables.set(tableName, table);
         console.log(`[LanceDB] Opened existing table: ${tableName}`);
       } else {
-        // addColumns hangs on this LanceDB version; migrate via re-insert
-        console.log(`[LanceDB] Old schema detected for ${tableName}, migrating data...`);
-        const oldRecords = await table.query().select(["id", "content", "embedding", "sessionId", "from", "timestamp", "tags"]).toArray();
-        const migrated = oldRecords.map((r: Record<string, unknown>) => ({
-          id: r.id,
-          content: r.content,
-          embedding: r.embedding,
-          sessionId: r.sessionId,
-          from: r.from,
-          timestamp: r.timestamp,
-          tags: r.tags ?? [],
-          is_dreamed: false,
-          is_failed: false,
-          agent: (r.agent as string) ?? "unknown",
-          is_expired: false,
-        }));
-        await this.conn!.dropTable(tableName);
-        console.log(`[LanceDB] Dropped old ${tableName} (${oldRecords.length} records queued for re-insert)`);
-
-        const newSchema = this.buildFragmentsSchema();
-        const dummyData = [
-          {
-            id: "00000000-0000-0000-0000-000000000000",
-            content: " ",
-            embedding: Array(1024).fill(0),
-            sessionId: " ",
-            from: " ",
-            timestamp: BigInt(0),
-            tags: ["x"],
-            is_dreamed: false,
-            is_failed: false,
-            agent: "system",
-            is_expired: false,
-          },
-        ];
-        const newTable = await this.createTableWithSchema(tableName, newSchema, dummyData);
-
-        if (migrated.length > 0) {
-          const arrowTable = makeArrowTable(migrated, { schema: newSchema });
-          await newTable.add(arrowTable);
-          console.log(`[LanceDB] Re-inserted ${migrated.length} records into ${tableName}`);
-        }
-
-        this.tables.set(tableName, newTable);
+        // 用 addColumns 补缺列（0.10.0 实测可用）。绝不「读全量 → 删表 → 重建 → 写回」：
+        // 旧实现在写回失败时会把整张 L4 碎片表换成空表，而且会重置 agent/is_dreamed 等已有列
+        const missing: Array<{ name: string; valueSql: string }> = [];
+        if (!hasIsDreamed) missing.push({ name: "is_dreamed", valueSql: "false" });
+        if (!hasIsFailed) missing.push({ name: "is_failed", valueSql: "false" });
+        if (!hasAgent) missing.push({ name: "agent", valueSql: "'unknown'" });
+        if (!hasIsExpired) missing.push({ name: "is_expired", valueSql: "false" });
+        console.log(`[LanceDB] ${tableName} 缺列 [${missing.map(m => m.name).join(", ")}]，用 addColumns 补齐`);
+        await table.addColumns(missing);
+        this.tables.set(tableName, table);
+        console.log(`[LanceDB] Opened existing table: ${tableName} (columns added)`);
       }
-    } catch {
+    } catch (e: any) {
+      // 只有「表确实不存在」才建新表；打不开（锁/IO/权限）必须原样抛出，
+      // 否则会误建同名表或掩盖真实错误
+      const names = await this.conn!.tableNames();
+      if (names.includes(tableName)) {
+        throw e;
+      }
       console.log(`[LanceDB] Creating table: ${tableName} with explicit schema`);
       const schema = this.buildFragmentsSchema();
       const dummyData = [
@@ -349,6 +325,8 @@ export class LanceDBClient {
       ];
       // 直接创建表，不使用 makeArrowTable + schema（LanceDB 5.0+ 不兼容）
       const table = await this.conn!.createTable(tableName, dummyData);
+      // 必须删掉 dummy 行，否则它作为全零向量的幽灵记录永久留在 L3（会被检索/恢复当成真归档）
+      await table.delete("id = '00000000-0000-0000-0000-000000000000'");
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
     }
@@ -610,53 +588,23 @@ export class LanceDBClient {
         console.log(`[LanceDB] Opened existing table: ${tableName}`);
         return;
       }
-      // schema 不完整，迁移数据后重建
+      // schema 不完整：只补缺列（addColumns），不再「读全量 → 删表 → 重建 → 逐行写回」
+      // —— 旧实现在 drop 之后任何一行写失败都会丢事件，且 catch 会掩盖真实错误
       console.log(`[LanceDB] events table needs migration (${fieldNames.join(", ")} → 8列)`);
-      const rows = await table.query().toArray();
-      await this.conn!.dropTable(tableName);
-      console.log(`[LanceDB] Dropped old events table (${rows.length} rows)`);
-
-      // 用显式 schema 重建
-      const { Schema, Field, Utf8, Float32, Int64 } = await import("apache-arrow");
-      const { makeArrowTable } = await import("@lancedb/lancedb");
-      const schemaNew = new Schema([
-        new Field("id", new Utf8(), false),
-        new Field("event_type", new Utf8(), false),
-        new Field("content", new Utf8(), false),
-        new Field("subject", new Utf8(), true),
-        new Field("timestamp_ref", new Utf8(), true),
-        new Field("confidence", new Float32(), false),
-        new Field("source_fragment_ids_json", new Utf8(), false),
-        new Field("created_at", new Int64(), false),
-      ]);
-      const dummyData = [{
-        id: "00000000-0000-0000-0000-000000000000",
-        event_type: "fact",
-        content: "x",
-        subject: null,
-        timestamp_ref: null,
-        confidence: 0.5,
-        source_fragment_ids_json: JSON.stringify([]),
-        created_at: BigInt(0),
-      }];
-      const newTable = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema: schemaNew }));
-      await newTable.delete("id = '00000000-0000-0000-0000-000000000000'");
-      // 迁移旧数据
-      for (const row of rows) {
-        await newTable.add([{
-          id: row.id,
-          event_type: row.event_type,
-          content: row.content,
-          subject: null,
-          timestamp_ref: null,
-          confidence: Number(row.confidence),
-          source_fragment_ids_json: row.source_fragment_ids_json,
-          created_at: BigInt(row.created_at),
-        }]);
+      const missing: Array<{ name: string; valueSql: string }> = [];
+      // valueSql 必须显式转成 Utf8：直接写 NULL 会建成 Null 类型列，之后写 null 报错
+      if (!fieldNames.includes("subject")) missing.push({ name: "subject", valueSql: "CAST(NULL AS string)" });
+      if (!fieldNames.includes("timestamp_ref")) missing.push({ name: "timestamp_ref", valueSql: "CAST(NULL AS string)" });
+      await table.addColumns(missing);
+      this.tables.set(tableName, table);
+      console.log(`[LanceDB] events table migrated via addColumns (${missing.map(m => m.name).join(", ")})`);
+      return;
+    } catch (e: any) {
+      // 表存在但打不开 = 真错误，不能当成「不存在」去覆盖建表
+      const names = await this.conn!.tableNames();
+      if (names.includes(tableName)) {
+        throw e;
       }
-      console.log(`[LanceDB] events table migrated (${rows.length} rows re-inserted with full schema)`);
-      this.tables.set(tableName, newTable);
-    } catch {
       console.log(`[LanceDB] Creating table: ${tableName}`);
       const { Schema, Field, Utf8, Float32, Int64 } = await import("apache-arrow");
       const { makeArrowTable } = await import("@lancedb/lancedb");
@@ -730,15 +678,18 @@ export class LanceDBClient {
       const dummyData = [{
         id: "00000000-0000-0000-0000-000000000000",
         title: "x",
+        url: "",
         content: "x",
         embedding: new Array(1024).fill(0),
         score: 0.5,
-        tags: JSON.stringify([]),
+        tags: ["x"],
         resourceType: "doc",
+        sourcePath: "",
         createdAt: BigInt(0),
         updatedAt: BigInt(0),
       }];
-      const table = await this.conn!.createTable(tableName, dummyData);
+      // 必须带显式 schema 建表：否则 tags 会被推断成 Utf8，ResourceStore 写数组时直接报错
+      const table = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema }));
       await table.delete("id = '00000000-0000-0000-0000-000000000000'");
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
@@ -792,14 +743,17 @@ export class LanceDBClient {
         category: "other",
         content: "x",
         embedding: new Array(1024).fill(0),
-        tags: JSON.stringify([]),
-        triggers: JSON.stringify([]),
+        tags: ["x"],
+        triggers: ["x"],
         isSystem: false,
+        sourcePath: "",
         createdAt: BigInt(0),
         updatedAt: BigInt(0),
         usageCount: BigInt(0),
+        lastUsedAt: BigInt(0),
       }];
-      const table = await this.conn!.createTable(tableName, dummyData);
+      // 必须带显式 schema 建表：否则 tags/triggers 会被推断成 Utf8，SkillStore 写数组时直接报错
+      const table = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema }));
       await table.delete("id = '00000000-0000-0000-0000-000000000000'");
       this.tables.set(tableName, table);
       console.log(`[LanceDB] Table ${tableName} created with explicit schema`);

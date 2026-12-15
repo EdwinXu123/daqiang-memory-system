@@ -134,12 +134,13 @@ export class SkillStore {
   async incrementUsage(id: string): Promise<void> {
     const table = await this.db.getSkillTable();
     const now = Date.now();
-    await (table as any).update({ 
-      where: `id = '${this.escapeString(id)}'`, 
-      values: { 
-        usageCount: `usageCount + 1`, 
-        lastUsedAt: BigInt(now) 
-      } 
+    // 必须用 valuesSql：values 是字面量，'usageCount + 1' 会被当成字符串、BigInt 也不被 toSQL 支持
+    await (table as any).update({
+      where: `id = '${this.escapeString(id)}'`,
+      valuesSql: {
+        usageCount: "usageCount + 1",
+        lastUsedAt: String(now)
+      }
     });
   }
 
