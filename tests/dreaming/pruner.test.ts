@@ -103,6 +103,20 @@ describe('SynapsePruner.partitionNearDuplicates', () => {
     expect(mergedInto.get('f32-b')).toBe('f32-a');
   });
 
+  it('高相似但互补细节 → 不合并，各自当代表', () => {
+    const pruner = new SynapsePruner();
+    const memories: Memory[] = [
+      mem({ id: 'old', content: 'config.ts 中 appId 优先级错误导致抢 bot，需修改 appId、appSecret、encryptKey、verificationToken', score: 5, embedding: nearVector(4) }),
+      mem({ id: 'new', content: 'config.ts 中 appId、appSecret、encryptKey、verificationToken 四个字段统一改为 fs_.xxx || process.env.FEISHU_XXX', score: 4, embedding: nearVector(4, 0.02) }),
+    ];
+
+    const { toArchive, kept, mergedInto } = pruner.partitionNearDuplicates(memories, 0.92);
+
+    expect(toArchive).toHaveLength(0);
+    expect(mergedInto.size).toBe(0);
+    expect(kept.map(m => m.id).sort()).toEqual(['new', 'old']);
+  });
+
   it('空输入返回空结果', () => {
     const pruner = new SynapsePruner();
     const result = pruner.partitionNearDuplicates([], 0.92);

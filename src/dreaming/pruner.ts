@@ -9,6 +9,7 @@
  */
 
 import { Memory } from "../data/memory";
+import { isCoveredBy } from "../utils/content-normalize";
 
 export interface PruneResult {
   toKeep: Memory[];      // 保留在 Layer 2
@@ -217,10 +218,12 @@ export class SynapsePruner {
         for (const rep of kept) {
           const repEmb = rep.embedding;
           if (!isUsableEmbedding(repEmb) || repEmb.length !== emb.length) continue;
-          if (cosineSimilarity(emb, repEmb) >= threshold) {
-            match = rep;
-            break;
-          }
+          if (cosineSimilarity(emb, repEmb) < threshold) continue;
+          // 向量相似 ≠ 同一件事（2026-12-15 全库核验：0.98 的两次不同出差）。
+          // 只有新内容已被代表条目覆盖才归并；互补细节各自当代表，本轮都不降级。
+          if (!isCoveredBy(mem.content, rep.content)) continue;
+          match = rep;
+          break;
         }
       }
 
