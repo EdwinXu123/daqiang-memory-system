@@ -25,6 +25,7 @@ export interface ArchivedMemory {
 }
 
 export interface AddArchiveOptions {
+  id?: string;                  // 省略则生成新 ID（容量治理会复用 L2 原 ID）
   content: string;
   embedding: number[];
   score: number;
@@ -81,7 +82,7 @@ export class ArchiveStore {
   async addBatch(archives: AddArchiveOptions[]): Promise<string[]> {
     const now = Date.now();
     const entries = archives.map(options => ({
-      id: crypto.randomUUID(),
+      id: options.id ?? crypto.randomUUID(),
       content: options.content,
       embedding: options.embedding || new Array(1024).fill(0),
       score: options.score,
@@ -89,6 +90,8 @@ export class ArchiveStore {
       originalScore: options.originalScore,
       demotedAt: now,
       lastReferenced: now,
+      // nextReviewAt 在 schema 里是非空 Int64，批量写入也必须给值（与 add 保持一致）
+      nextReviewAt: now + 180 * 24 * 60 * 60 * 1000,
       sourceFragments: options.sourceFragments ?? []
     }));
 

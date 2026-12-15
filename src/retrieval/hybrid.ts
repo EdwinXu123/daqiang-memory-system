@@ -312,15 +312,18 @@ export class HybridRetrieval {
     }
 
     // 合并分数
-    const vw = opts.vectorWeight || 0.7;
-    const kw = opts.keywordWeight || 0.3;
+    const vw = opts.vectorWeight ?? 0.7;
+    const kw = opts.keywordWeight ?? 0.3;
+    const minScore = opts.minScore ?? 0.5;
 
     return results
       .map(r => ({
         ...r,
         combinedScore: r.vectorScore * vw + r.bm25Score * kw
       }))
-      .filter(r => r.combinedScore >= (opts.minScore || 0.5))
+      // 纯关键词命中（无向量分）的 combinedScore 最多只有 0.3，不能拿向量口径的阈值去卡它：
+      // FTS 自身已经按相关度排过序并只取 2L 条，这里放行，最终仍由排序和 MMR 收口。
+      .filter(r => r.combinedScore >= minScore || (r.vectorScore === 0 && r.bm25Score > 0))
       .sort((a, b) => b.combinedScore - a.combinedScore)
       .slice(0, opts.limit! * 2);
   }

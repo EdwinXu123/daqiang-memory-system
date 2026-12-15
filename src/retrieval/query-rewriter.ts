@@ -16,14 +16,16 @@ export interface RewrittenQuery {
   strategies: string[];
 }
 
-// 口语化模式：匹配到就去除
-const ORAL_PATTERNS: Array<{ regex: RegExp; name: string }> = [
-  { regex: /^查一下[\s\S]*?(.+)$/i, name: "remove_查一下" },
-  { regex: /^帮我找[\s\S]*?(.+)$/i, name: "remove_帮我找" },
-  { regex: /^帮我查[\s\S]*?(.+)$/i, name: "remove_帮我查" },
-  { regex: /^搜索.*?关于(.+)$/i, name: "remove_搜索关于" },
-  { regex: /^.*?(那个|这个|什么的)[\s\S]*?(.+)$/i, name: "remove_口语指代" },
-  { regex: /^.*?之前(说过|提到|聊过)?(.+)$/i, name: "remove_之前" },
+// 口语化模式：命中即替换（不是取捕获组）
+// 之前的写法假设 match[1] 是「剩下的查询」，但部分正则的第 1 组是指代词本身
+// （那个|这个|什么的），会把「查一下那个 OpenClaw 配置」改写成「那个」。
+const ORAL_PATTERNS: Array<{ regex: RegExp; name: string; replace: string }> = [
+  { regex: /^查一下\s*/i, name: "remove_查一下", replace: "" },
+  { regex: /^帮我找\s*/i, name: "remove_帮我找", replace: "" },
+  { regex: /^帮我查\s*/i, name: "remove_帮我查", replace: "" },
+  { regex: /^搜索(?:一下)?(?:关于)?\s*/i, name: "remove_搜索", replace: "" },
+  { regex: /(那个|这个|什么的)/gi, name: "remove_口语指代", replace: "" },
+  { regex: /之前(?:说过|提到|聊过)?\s*/g, name: "remove_之前", replace: "" },
 ];
 
 // 同义词映射
@@ -84,11 +86,15 @@ export class QueryRewriter {
 
     // Step 1: 去口语化
     for (const p of ORAL_PATTERNS) {
-      const match = result.match(p.regex);
-      if (match && match[1]) {
-        result = match[1].trim();
+      const next = result.replace(p.regex, p.replace).trim();
+      if (next !== result) {
+        result = next;
         strategies.push(p.name);
       }
+    }
+    // 全被当作口语去掉时，退回原查询，避免拿空串去检索
+    if (!result) {
+      result = query.trim();
     }
 
     // Step 2: 同义词替换

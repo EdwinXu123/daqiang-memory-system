@@ -26,7 +26,7 @@ export interface MMRRerankOptions {
  * 计算两个向量的余弦相似度
  */
 function cosineSimilarity(a: number[], b: number[]): number {
-  if (a.length !== b.length) return 0;
+  if (!a || !b || a.length !== b.length) return 0;
 
   let dotProduct = 0;
   let normA = 0;
@@ -38,7 +38,16 @@ function cosineSimilarity(a: number[], b: number[]): number {
     normB += b[i] * b[i];
   }
 
+  // 零向量（例如 L1 热缓存条目）除以 0 会得到 NaN，而 NaN 比较恒为 false，
+  // 会让整个 MMR 选择退化成「按原顺序取」。这里显式返回 0。
+  if (normA === 0 || normB === 0) return 0;
+
   return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+/** 向量是否可用于相似度计算（存在且不是全零） */
+function hasUsableEmbedding(e: number[] | undefined | null): boolean {
+  return Array.isArray(e) && e.length > 0 && e.some(x => x !== 0);
 }
 
 export class MMRReranker {
@@ -125,8 +134,10 @@ export class MMRReranker {
       for (let i = 0; i < remaining.length; i++) {
         const memory = remaining[i];
 
-        // 相关性分数：与查询的相似度
-        const relevance = cosineSimilarity(queryEmbedding, memory.embedding);
+        // 相关性分数：与查询的相似度；没有可用向量时退回记忆自身评分（0-10 → 0-1）
+        const relevance = hasUsableEmbedding(memory.embedding)
+          ? cosineSimilarity(queryEmbedding, memory.embedding)
+          : Math.min(1, Math.max(0, (memory.score ?? 0) / 10));
 
         // 多样性分数：与已选结果的最大不相似度
         let diversity = 1;

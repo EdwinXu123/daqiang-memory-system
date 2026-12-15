@@ -180,7 +180,7 @@ export class MemoryStore {
     // 尝试获取 schema
     let currentSchema: any;
     try {
-      currentSchema = await table.schema;
+      currentSchema = await table.schema();
     } catch (e) {
       currentSchema = null;
     }

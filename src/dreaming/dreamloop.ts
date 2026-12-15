@@ -441,7 +441,24 @@ export class DreamLoop {
 
         // 近重复分组（借鉴 MemoryBear「合并式遗忘」）：同一组只降级多余的说法，代表留在 L2。
         // 避免把同一件事降级 N 次、L3 堆满近重复。
-        const { toArchive: toDemote, mergedInto } = this.pruner.partitionNearDuplicates(selected, 0.92);
+        const { toArchive, kept, mergedInto } = this.pruner.partitionNearDuplicates(selected, 0.92);
+
+        // 但近重复合并只是「优化的降级顺序」，不是上限的替代品：
+        // 合并后如果仍然超过 L2_MAX_COUNT，必须继续降级代表，否则上限形同虚设
+        // （候选彼此都不相似时，一条都不会降）。
+        let toDemote = toArchive;
+        const stillOver = currentMemories.length - toDemote.length - L2_MAX_COUNT;
+        if (stillOver > 0) {
+          const extra = [...kept]
+            .sort((a, b) => ((a.score ?? 0) - (b.score ?? 0)) || ((a.createdAt ?? 0) - (b.createdAt ?? 0)))
+            .slice(0, Math.max(0, Math.min(stillOver, L2_DEMOTE_BATCH - toDemote.length)));
+          if (extra.length > 0) {
+            toDemote = toDemote.concat(extra);
+            console.log(
+              `[DreamLoop] 近重复合并后仍超限 ${stillOver} 条，追加降级 ${extra.length} 条代表`
+            );
+          }
+        }
 
         for (const mem of toDemote) {
           const mergedIntoId = mergedInto.get(mem.id);
@@ -586,17 +603,19 @@ export class DreamLoop {
         console.log(`[DreamLoop] 标记 ${expiredCount} 条碎片为过期`);
       }
 
-      // Step 5: 物理删除已过期较久的碎片（释放 LanceDB 表大小和内存）
-      // cleanupAgeDays=90：过期标记后至少90天才物理删除，确保不会误删刚被晋升为记忆的碎片
-      const DELETE_EXPIRED_AGE_DAYS = 90;
-      try {
-        const deletedCount = await this.fragmentStore.deleteExpiredFragments(DELETE_EXPIRED_AGE_DAYS);
-        if (deletedCount > 0) {
-          console.log(`[DreamLoop] 物理删除 ${deletedCount} 条过期碎片`);
-        }
-      } catch (e: any) {
-        console.warn(`[DreamLoop] 物理删除过期碎片失败: ${e.message}`);
+    }
+
+    // Step 5: 物理删除已过期较久的碎片（释放 LanceDB 表大小和内存）
+    // cleanupAgeDays=90：过期标记后至少90天才物理删除，确保不会误删刚被晋升为记忆的碎片
+    // 注意：不能放在「本轮发现过期候选」的 if 里，否则没有新候选的轮次永远不会清理旧的过期碎片。
+    const DELETE_EXPIRED_AGE_DAYS = 90;
+    try {
+      const deletedCount = await this.fragmentStore.deleteExpiredFragments(DELETE_EXPIRED_AGE_DAYS);
+      if (deletedCount > 0) {
+        console.log(`[DreamLoop] 物理删除 ${deletedCount} 条过期碎片`);
       }
+    } catch (e: any) {
+      console.warn(`[DreamLoop] 物理删除过期碎片失败: ${e.message}`);
     }
 
     this.checkpointStore.clear();
