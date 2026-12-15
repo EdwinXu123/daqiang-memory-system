@@ -47,7 +47,7 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
     query: string, 
     options: TraceableRetrievalOptions = {}
   ): Promise<MemoryWithSummary[]> {
-    const opts = { ...{ enableTrace: true, printTrace: false }, ...options };
+    const opts = { enableTrace: this.enableTrace, printTrace: this.printTrace, ...options };
     const trace = new TraceBuilder(query);
 
     try {
