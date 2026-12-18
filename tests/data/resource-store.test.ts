@@ -36,8 +36,7 @@ describe("ResourceStore - Integration", () => {
     expect(r!.title).toBe("LanceDB 文档");
     expect(r!.url).toBe("https://lancedb.com/docs");
     expect(r!.score).toBe(7);
-    // 已知问题：tags 写入后读回为空（LanceDB 返回的不是普通数组，parseTags 解析不出）
-    expect(r!.tags).toEqual([]);
+    expect(r!.tags).toEqual(["文档", "向量"]);
     expect(r!.resourceType).toBe("doc");
     expect(r!.sourcePath).toBe("/tmp/doc.md");
     expect(r!.lastReferencedAt).toBeUndefined();
@@ -58,10 +57,12 @@ describe("ResourceStore - Integration", () => {
     expect(await store.addBatch([])).toEqual([]);
   });
 
-  it("getByType 目前会报列名大小写错误（已知 bug，修好后改这条断言）", async () => {
+  it("getByType 按类型过滤", async () => {
     await store.add(opts({ resourceType: "doc" }));
-    // DataFusion 把未加引号的 resourceType 当小写 resourcetype，而 schema 里是 "resourceType"
-    await expect(store.getByType("doc")).rejects.toThrow(/No field named resourcetype/);
+    await store.add(opts({ resourceType: "code" }));
+    const docs = await store.getByType("doc");
+    expect(docs).toHaveLength(1);
+    expect(docs[0].resourceType).toBe("doc");
   });
 
   it("getById 不存在返回 null；delete 后也查不到", async () => {
@@ -86,11 +87,13 @@ describe("ResourceStore - Integration", () => {
     expect(res[0].title).toBe("一号");
   });
 
-  it("parseTags 容错：数组、JSON 字符串、坏数据", () => {
+  it("parseTags 容错：数组、JSON 字符串、逗号串、坏数据", () => {
     const parse = (store as any).parseTags.bind(store);
     expect(parse(null)).toEqual([]);
     expect(parse(["a"])).toEqual(["a"]);
     expect(parse('["a","b"]')).toEqual(["a", "b"]);
-    expect(parse("not-json")).toEqual([]);
+    // 非 JSON 字符串按逗号串处理（db-utils 的既有约定）
+    expect(parse("not-json")).toEqual(["not-json"]);
+    expect(parse("a, b")).toEqual(["a", "b"]);
   });
 });

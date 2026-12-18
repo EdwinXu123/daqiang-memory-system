@@ -99,22 +99,22 @@ describe("FragmentSignalStore - Integration", () => {
     expect(rows.map(r => r.sessionKey).sort()).toEqual(["sess-9", "unknown", "unknown"]);
   });
 
-  it("已知 bug：有信号时 getSignalsByFragment/getRecallCount/getUniqueQueryCount 仍返回空值", async () => {
+  it("有信号时 getSignalsByFragment/getRecallCount/getUniqueQueryCount 正常返回", async () => {
     await store.add({ fragmentId: "frag-6", query: "q", relevanceScore: 0.5 });
     expect(await rawRows()).toHaveLength(1); // 行确实写进去了
 
-    // where("fragmentId = ...") 里的列名没加双引号 → 查询报错被 catch 吞掉
-    expect(await store.getSignalsByFragment("frag-6")).toEqual([]);
-    expect(await store.getRecallCount("frag-6")).toBe(0);
-    expect(await store.getUniqueQueryCount("frag-6")).toBe(0);
+    // 修复前：where("fragmentId = ...") 列名未加引号 → 查询报错被 catch 吞掉，永远返回空
+    const signals = await store.getSignalsByFragment("frag-6");
+    expect(signals).toHaveLength(1);
+    expect(signals[0].fragmentId).toBe("frag-6");
+    expect(await store.getRecallCount("frag-6")).toBe(1);
+    expect(await store.getUniqueQueryCount("frag-6")).toBe(1);
 
-    // getSignalStats 依赖 getSignalsByFragment，因此也永远是默认值
-    expect(await store.getSignalStats("frag-6")).toEqual({
-      recallCount: 0,
-      uniqueQueries: 0,
-      avgRelevance: 0,
-      lastRecalledAt: null,
-    });
+    const stats = await store.getSignalStats("frag-6");
+    expect(stats.recallCount).toBe(1);
+    expect(stats.uniqueQueries).toBe(1);
+    expect(stats.avgRelevance).toBeCloseTo(0.5);
+    expect(stats.lastRecalledAt).toEqual(expect.any(Number));
   });
 
   it("getAllSignalStats() 按 fragment 聚合召回次数、唯一查询、平均相关度与最近时间", async () => {

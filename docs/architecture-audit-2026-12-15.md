@@ -341,14 +341,32 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 | `c4ec758` | 测试补齐到 40 套件 / 345 用例，真实覆盖率 73.4%；jest 门槛上调至 72/63/69/74 |
 | `f37ec9d` | event-extractor / resource-store / skill-store 测试；固定三个已知 bug（camelCase 列名小写化、SkillStore.add Int64、tags/triggers 读回为空） |
 | `174f55b` | dreamloop / fragments / lancedb 分支测试；46 套件 / 427 用例，真实覆盖率 86.8%，门槛上调至 85/74/82/87 |
+| `9720d87` | 本报告：覆盖率 86.8%、记录测试实测出的缺陷 |
+| 本轮修复 | 测试实测出的缺陷全部修掉（见下表「本轮修掉的缺陷」），测试同步改为断言正确行为；`tsc` + 46 套件 / 427 用例 + `build` 全绿 |
 | hook `dab0739` | 会话摘要用上一轮活动时间判定、不 close 全局单例、未实现时只提示一次；HOOK.md 提交 |
 
 已修的 P0：#1–#15。已修的 P1：全部 10 条。
 
-**仍未修**（不是遗忘，是排在后面）：
+**本轮修掉的缺陷**（先由测试固定、再修源码；每处都改成断言正确行为）：
 
-- 测试实测出但未修的缺陷：`ResourceStore.getByType`、`SkillStore.incrementUsage`、`FragmentStore.getBySessionId` 的 camelCase 列名被 DataFusion 小写化；`SkillStore.add` 在新库报 Int64 列错误（`addBatch` 正常）；`tags`/`triggers` 写入后读回为空；`fragment-signals` 的按列过滤异常被吞、统计恒为默认值；`profile.upsert` 双重转义；`memory-md` 把 `---` 收进正文；`parseMemoryEntries` 遇 `null` 条目抛错；`dreamloop` 的 `pruned/deleted` 恒为 0、零产出时保存的 checkpoint 会被收尾清掉。
-- 新建的 `archived_memory` 表 embedding 被推断成 `List<Float64>`，`vectorSearch` 不可用（真库 schema 待核实）。
+| 缺陷 | 根因 | 修法 |
+|---|---|---|
+| `ResourceStore.getByType` 报 `No field named resourcetype` | where 里 camelCase 列名未加引号，DataFusion 小写化 | 列名加反引号（这个方言里双引号是字符串字面量，只有反引号是标识符） |
+| `SkillStore.incrementUsage` 报错 | `valuesSql` 表达式里的 `usageCount` 未加引号 | 表达式写成 `` `usageCount` + 1 `` |
+| `FragmentStore.getBySessionId` 报 `No field named sessionid` | 同上，未加引号 | 加反引号 |
+| `FragmentSignalStore` 统计恒为默认值 | 三处 where 未加引号 + 异常被空 catch 吞掉 | 加反引号；catch 改为 `console.warn`；`retrievedAt`（Int64 → BigInt）统一 `Number()` |
+| `SkillStore.add` 在新库报 Int64 列错误 | 单条写入缺 `usageCount`/`lastUsedAt` 等 Int64 列 | `add` 统一走 `addBatch`，两条路径行结构一致 |
+| `tags` / `triggers` 读回为空 | LanceDB 返回 Arrow Vector，本地 `parseTags` 只认数组/JSON 字符串 | 改用 `db-utils.parseTags`（支持 `toArray()`） |
+| `profile.upsert` 含单引号的 key/value 查不回 | 写库转义一次、查询再转义一次 | 库里存原文，只在拼查询时转义（**注意**：旧库里已存的转义文本不会自动迁移，含单引号的历史行仍查不回） |
+| `memory-md` 正文尾部多一条 `---` | 解析时把记忆间的分隔线收进正文 | 保存正文前剥掉尾部分隔线 |
+| `parseMemoryEntries` 遇 `null` 条目抛 TypeError | 直接访问 `e.sourceIds` | 跳过非对象条目，其余照常解析 |
+| `dreamloop` 的 `pruned`/`deleted` 恒为 0 | `totalDeleted` 从未累加；`pruned` 错用了 `totalDeleted` | 物理删除数累加进 `totalDeleted`；`pruned` 按「新记忆候选 - pruner 留下的」累加 |
+| 新建 `archived_memory` 表向量检索不可用 | `createTable(dummyData)` 靠推断，embedding 成了 `List<Float64>`（声明的 schema 是死代码） | 改用 `makeArrowTable(dummyData, { schema })` 建表（`createEmptyTable` 在 apache-arrow 上会崩）；临时库实测 `store.search` 正常 |
+
+**澄清**：「零产出 checkpoint 被收尾清掉」经复核**不是 bug**——正常跑完后清 checkpoint 是设计意图，下一轮从 0 重扫才能重试那些没标记做梦的碎片（测试「零产出后下一轮仍能重试成功」正是依赖这个行为）。
+
+**仍存在的限制**（不是 bug）：
+
 - SkillExtractor 已被彻底删除（大哥确认不要这个功能）；skills 表与 SkillStore 还在（检索的 target_type=skill 仍用它）。
 - L3 / L4 仍用 LanceDB 原生 FTS → 中文召回同样差（L3 目前为空，L4 只是兜底）。有数据再说。
 - hook 里的会话摘要逻辑已删除（`MemorySystem` 没有 `generateSessionSummary`，大哥确认不做）。

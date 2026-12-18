@@ -35,8 +35,11 @@ describe("SkillStore - Integration", () => {
     return id;
   }
 
-  it("add 在新库上因 Int64 列缺失报错（已知 bug，修好后改这条）", async () => {
-    await expect(store.add(opts())).rejects.toThrow(/Int64/);
+  it("add 单条写入成功（与 addBatch 行结构一致）", async () => {
+    const id = await store.add(opts());
+    const s = await store.getById(id);
+    expect(s!.name).toBe("代码审查");
+    expect(s!.usageCount).toBe(0);
   });
 
   it("addBatch 后可按 id / name 读回，usageCount 从 0 开始", async () => {
@@ -44,8 +47,7 @@ describe("SkillStore - Integration", () => {
     const byId = await store.getById(id);
     expect(byId).not.toBeNull();
     expect(byId!.name).toBe("代码审查");
-    // 已知问题：triggers 写入后读回为空（LanceDB 返回的不是普通数组，parseTriggers 解析不出）
-    expect(byId!.triggers).toEqual([]);
+    expect(byId!.triggers).toEqual(["审查", "review"]);
     expect(byId!.isSystem).toBe(false);
     expect(byId!.usageCount).toBe(0);
 
@@ -82,10 +84,14 @@ describe("SkillStore - Integration", () => {
     expect(await store.getByCategory("content")).toEqual([]);
   });
 
-  it("incrementUsage 目前会报列名大小写错误（已知 bug，修好后改这条）", async () => {
+  it("incrementUsage 使用次数 +1 并记录 lastUsedAt", async () => {
     const id = await addSkill();
-    // valuesSql 里的 usageCount 被 DataFusion 当小写 usagecount，而 schema 里是 "usageCount"
-    await expect(store.incrementUsage(id)).rejects.toThrow(/No field named usagecount/);
+    await store.incrementUsage(id);
+    const s = await store.getById(id);
+    expect(s!.usageCount).toBe(1);
+    expect(s!.lastUsedAt).toEqual(expect.any(Number));
+    await store.incrementUsage(id);
+    expect((await store.getById(id))!.usageCount).toBe(2);
   });
 
   it("getById / getByName 不存在返回 null；delete 后查不到", async () => {
@@ -115,6 +121,6 @@ describe("SkillStore - Integration", () => {
     expect(parse(null)).toEqual([]);
     expect(parse(["x"])).toEqual(["x"]);
     expect(parse('["x","y"]')).toEqual(["x", "y"]);
-    expect(parse("oops")).toEqual([]);
+    expect(parse("oops")).toEqual(["oops"]); // 非 JSON 按逗号串处理
   });
 });

@@ -46,11 +46,14 @@ describe("FragmentStore 核心路径 - Integration", () => {
     expect(f!.content).toBe("批量一");
   });
 
-  // 已知 bug（真实行为，记录不改源码）：where(`sessionId = '...'`) 里的列名没加双引号，
-  // DataFusion 会当成 sessionid 并报 "No field named sessionid"；方法没有 catch，直接抛给调用方。
-  it("已知 bug：getBySessionId 因列名未加引号而抛错", async () => {
+  it("getBySessionId 按会话过滤", async () => {
     await t.fragments.add(opts("会话一 A", { sessionId: "sess-a" }));
-    await expect(t.fragments.getBySessionId("sess-a")).rejects.toThrow(/No field named sessionid/);
+    await t.fragments.add(opts("会话一 B", { sessionId: "sess-a" }));
+    await t.fragments.add(opts("会话二", { sessionId: "sess-b" }));
+    const rows = await t.fragments.getBySessionId("sess-a");
+    expect(rows).toHaveLength(2);
+    expect(rows.every(r => r.sessionId === "sess-a")).toBe(true);
+    expect(await t.fragments.getBySessionId("sess-none")).toEqual([]);
   });
 
   it("getAllIds 返回全部 id 集合", async () => {

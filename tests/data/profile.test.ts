@@ -122,16 +122,15 @@ describe("ProfileStore - Integration", () => {
     expect(f.evidenceCount).toBe(3);
   });
 
-  it("upsert 对含单引号的 key/value 存的是转义文本（getByKey 已知查不回）", async () => {
+  it("upsert 对含单引号的 key/value：存原文，getByKey 能查回", async () => {
     await store.upsert({ facetType: "context", key: "o'brien", value: "it's fine" });
 
-    // 存储的是转义后的文本（读回时不会反转义）
     const stored = (await store.getAll()).find(f => f.key.includes("brien"))!;
-    expect(stored.key).toBe("o''brien");
-    expect(stored.value).toBe("it''s fine");
+    expect(stored.key).toBe("o'brien");
+    expect(stored.value).toBe("it's fine");
 
-    // 已知问题：查询侧又转义了一次，双单引号的 key 用 getByKey 查不回来
-    expect(await store.getByKey("o'brien")).toBeNull();
+    // 修复前：写库转义一次、查询再转义一次，永远查不回来
+    expect((await store.getByKey("o'brien"))!.value).toBe("it's fine");
   });
 
   it("upsert 在底层表不可用时抛出原始错误", async () => {
