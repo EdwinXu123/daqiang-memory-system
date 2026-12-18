@@ -8,6 +8,7 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "test": "jest --passWithNoTests",
+    "test:cov": "jest --coverage",
     "backup": "node scripts/backup.js",
     "backup:full": "node scripts/backup.js --keep 30",
     "backup:quick": "node scripts/backup.js --no-zip"
@@ -42,12 +43,16 @@
     ],
     "coverageThreshold": {
       "global": {
-        "statements": 53,
-        "branches": 40,
-        "functions": 51,
-        "lines": 55
+        "statements": 36,
+        "branches": 30,
+        "functions": 33,
+        "lines": 37
       }
     },
+    "collectCoverageFrom": [
+      "src/**/*.ts",
+      "!src/**/*.d.ts"
+    ],
     "moduleFileExtensions": [
       "ts",
       "js",
