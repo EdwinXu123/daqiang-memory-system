@@ -399,6 +399,8 @@ export class MemoryMDStore {
       }
       this.saveTimer = null;
     }, this.SAVE_DEBOUNCE_MS);
+    // 不让一个待写的防抖定时器把进程吊着不退出；内容不会丢（flush/close 会立即落盘）
+    this.saveTimer.unref?.();
   }
 
   /**
