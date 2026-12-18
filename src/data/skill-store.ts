@@ -130,7 +130,10 @@ export class SkillStore {
 
   async delete(id: string): Promise<boolean> {
     const table = await this.db.getSkillTable();
-    await (table as any).delete(`id = '${this.escapeString(id)}'`);
+    const safeId = this.escapeString(id);
+    const existing = await table.countRows(`id = '${safeId}'`);
+    if (existing === 0) return false;
+    await (table as any).delete(`id = '${safeId}'`);
     return true;
   }
 

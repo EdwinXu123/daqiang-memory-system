@@ -49,18 +49,23 @@ export class ResourceStore {
     const resource: Resource = {
       id,
       title: options.title,
-      url: options.url,
+      url: options.url || undefined,
       content: options.content,
       embedding: options.embedding || new Array(1024).fill(0),
       score: options.score,
       tags: options.tags ?? [],
       resourceType: options.resourceType,
-      sourcePath: options.sourcePath,
+      sourcePath: options.sourcePath || undefined,
       createdAt: now,
       updatedAt: now,
     };
 
-    await (await this.db.getResourceTable()).add([resource as any]);
+    // 与 addBatch 对齐：可选列统一写 null，不要让 undefined 进 Arrow 表
+    await (await this.db.getResourceTable()).add([{
+      ...resource,
+      url: resource.url ?? null,
+      sourcePath: resource.sourcePath ?? null,
+    } as any]);
     return id;
   }
 
@@ -118,7 +123,11 @@ export class ResourceStore {
 
   async delete(id: string): Promise<boolean> {
     const table = await this.db.getResourceTable();
-    await (table as any).delete(`id = '${this.escapeString(id)}'`);
+    const safeId = this.escapeString(id);
+    // 先数再删：删不存在的东西也返回 true，调用方会以为清掉了
+    const existing = await table.countRows(`id = '${safeId}'`);
+    if (existing === 0) return false;
+    await (table as any).delete(`id = '${safeId}'`);
     return true;
   }
 

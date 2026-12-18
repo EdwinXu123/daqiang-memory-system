@@ -88,7 +88,12 @@ export function acquireDreamLock(lockFilePath: string, pid: number = process.pid
     fs.writeFileSync(fd, JSON.stringify({ pid, startedAt: Date.now() } satisfies DreamLockPayload, null, 2), "utf-8");
     fs.closeSync(fd);
     return true;
-  } catch {
+  } catch (err: any) {
+    // 只有「锁已存在」才是正常的竞争；其它错误（目录没权限、磁盘满）不能假装是锁被占
+    if (err?.code !== "EEXIST") {
+      console.error(`[Lock] 获取锁失败（非竞争原因）: ${err?.message ?? err}`);
+      return false;
+    }
     const existing = parseLockPayload(lockFilePath);
     // 两个条件认为锁已失效，可以抢：
     // 1. 原进程已不存在（pid 无效）

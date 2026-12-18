@@ -36,6 +36,8 @@ export type LanceDBAnyConnection = any;
  */
 export function isTableNotFound(error: unknown): boolean {
   const msg = String((error as Error)?.message ?? error).toLowerCase();
+  // 列/字段不存在不是「表不存在」：调用方会因此去建表，把真正的问题掩盖掉
+  if (/column|field/.test(msg)) return false;
   return (
     msg.includes("not found") ||
     msg.includes("does not exist") ||
