@@ -11,7 +11,7 @@ import type { LanceDBClient } from "./lancedb";
 import { escapeString, parseEmbedding, parseTags } from "./db-utils";
 import { SafetyModule } from "../utils/safety";
 import { makeArrowTable } from "@lancedb/lancedb";
-import { Schema, Field, FixedSizeList, Float32, Utf8, Int64, List, Bool } from "apache-arrow";
+import { Schema, Field, FixedSizeList, Float32, Utf8, Int64, Int32, List, Bool } from "apache-arrow";
 
 const safety = new SafetyModule();
 export interface Fragment {
@@ -26,6 +26,10 @@ export interface Fragment {
   isFailed: boolean;
   agent: string;
   isExpired: boolean;
+  /** 处理失败次数（成功后清零；达到上限才置 is_failed 永久作废） */
+  dreamAttempts: number;
+  /** 下次可重试时间（毫秒时间戳；0 = 立即可试） */
+  dreamRetryAfter: number;
 }
 
 export interface AddFragmentOptions {
@@ -100,6 +104,8 @@ export class FragmentStore {
       new Field("is_failed", new Bool(), false),
       new Field("agent", new Utf8(), false),
       new Field("is_expired", new Bool(), false),
+      new Field("dream_attempts", new Int32(), false),
+      new Field("dream_retry_after", new Int64(), false),
     ]);
 
     const arrowTbl = makeArrowTable([{
@@ -113,7 +119,9 @@ export class FragmentStore {
       is_dreamed: false,
       is_failed: false,
       agent: options.agent ?? "unknown",
-      is_expired: false
+      is_expired: false,
+      dream_attempts: 0,
+      dream_retry_after: BigInt(0),
     }], { schema: fragSchema });
 
     const table = this.toTable(await this.db.getFragmentsTable());
@@ -140,6 +148,8 @@ export class FragmentStore {
       is_failed: false,
       agent: options.agent ?? "unknown",
       is_expired: false,
+      dream_attempts: 0,
+      dream_retry_after: BigInt(0),
     }));
 
     if (entries.length > 0) {
@@ -155,6 +165,8 @@ export class FragmentStore {
         new Field("is_failed", new Bool(), false),
         new Field("agent", new Utf8(), false),
         new Field("is_expired", new Bool(), false),
+        new Field("dream_attempts", new Int32(), false),
+        new Field("dream_retry_after", new Int64(), false),
       ]);
       const arrowTbl = makeArrowTable(entries, { schema: fragSchema });
       const table = this.toTable(await this.db.getFragmentsTable());
@@ -172,7 +184,9 @@ export class FragmentStore {
     cursorDirection: "before" | "after" = "before"
   ): Promise<Fragment[]> {
     const table = this.toTable(await this.db.getFragmentsTable());
-    let filter = "is_dreamed = false AND is_failed = false AND is_expired = false";
+    // dream_retry_after：失败过的碎片要等冷却期过了才重新取（0 = 从未失败，立即可取）。
+    // 只看 is_failed 的话，一次偶发失败（限流/断网）就永久跳过；现在只有达到重试上限才置 is_failed。
+    let filter = `is_dreamed = false AND is_failed = false AND is_expired = false AND dream_retry_after <= ${Date.now()}`;
     if (cursorTimestamp !== undefined) {
       // after 用 >=：同一毫秒的碎片若被批大小截断，用 > 会永久跳过剩下那些。
       // 已处理过的碎片会被 is_dreamed 过滤掉，重复取到的只是未处理的同毫秒兄弟。
@@ -206,7 +220,7 @@ export class FragmentStore {
     const table = this.toTable(await this.db.getFragmentsTable());
     // 只投影 id，不把 embedding 拉出来
     const raw = await table.query()
-      .where("is_dreamed = false AND is_failed = false AND is_expired = false")
+      .where(`is_dreamed = false AND is_failed = false AND is_expired = false AND dream_retry_after <= ${Date.now()}`)
       .select(["id"])
       .toArray();
     return raw.length;
@@ -223,7 +237,7 @@ export class FragmentStore {
     const table = this.toTable(await this.db.getFragmentsTable());
     try {
       const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
-      await table.update({ where: whereClause, values: { is_dreamed: false, is_failed: false } });
+      await table.update({ where: whereClause, values: { is_dreamed: false, is_failed: false, dream_attempts: 0, dream_retry_after: 0 } });
     } catch (e: any) {
       console.error(`[FragmentStore] resetDreamTags batch update failed:`, (e as Error).message);
       throw e;
@@ -235,17 +249,50 @@ export class FragmentStore {
     if (ids.length === 0) return;
     const table = this.toTable(await this.db.getFragmentsTable());
     const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
-    await table.update({ where: whereClause, values: { is_dreamed: true } });
+    await table.update({ where: whereClause, values: { is_dreamed: true, dream_attempts: 0, dream_retry_after: 0 } });
     console.log(`[FragmentStore] markDreamed: ${ids.length} rows updated`);
     this.cache = null;
   }
 
+  /**
+   * 标记处理失败。不再「一次失败永久作废」，而是带指数冷却的重试：
+   * - 每次失败 dream_attempts + 1，dream_retry_after = now + min(BASE * 2^(n-1), CAP)
+   * - 达到 DREAM_RETRY_MAX_ATTEMPTS 才置 is_failed = true（永久跳过，避免毒碎片无限烧 LLM）
+   * - 任意一次成功（markDreamed）计数清零
+   * 默认冷却 1、2、4、8 天（第 5 次失败永久作废）。
+   * 可调：DREAM_RETRY_MAX_ATTEMPTS(默认5)、DREAM_RETRY_BASE_MINUTES(默认1440=1天)、DREAM_RETRY_MAX_MINUTES(默认11520=8天)
+   */
   async markFailed(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
     const table = this.toTable(await this.db.getFragmentsTable());
+    const maxAttempts = Math.max(1, parseInt(process.env.DREAM_RETRY_MAX_ATTEMPTS || "5", 10));
+    const baseMinutes = Math.max(1, parseInt(process.env.DREAM_RETRY_BASE_MINUTES || "1440", 10));
+    const capMinutes = Math.max(baseMinutes, parseInt(process.env.DREAM_RETRY_MAX_MINUTES || "11520", 10));
+    const now = Date.now();
+
     const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
-    await table.update({ where: whereClause, values: { is_failed: true } });
-    console.log(`[FragmentStore] markFailed: ${ids.length} rows updated`);
+    const rows = await table.query().where(whereClause).select(["id", "dream_attempts"]).toArray();
+
+    // 按 (新次数, 是否作废) 分组，一组一次 update，避免逐条更新
+    const groups = new Map<string, { attempts: number; retryAfter: bigint; failed: boolean; ids: string[] }>();
+    for (const r of rows) {
+      const prev = Number(r.dream_attempts ?? 0);
+      const attempts = prev + 1;
+      const failed = attempts >= maxAttempts;
+      const delayMin = Math.min(baseMinutes * Math.pow(2, prev), capMinutes);
+      const retryAfter = failed ? BigInt(0) : BigInt(now + delayMin * 60_000);
+      const key = `${attempts}|${failed}`;
+      const g = groups.get(key) ?? { attempts, retryAfter, failed, ids: [] };
+      g.ids.push(String(r.id));
+      groups.set(key, g);
+    }
+    for (const g of groups.values()) {
+      await table.update({
+        where: `id IN (${g.ids.map(id => `'${this.escapeString(id)}'`).join(',')})`,
+        values: { dream_attempts: g.attempts, dream_retry_after: Number(g.retryAfter), is_failed: g.failed },
+      });
+    }
+    console.log(`[FragmentStore] markFailed: ${ids.length} rows updated (groups=${groups.size}, maxAttempts=${maxAttempts})`);
     this.cache = null;
   }
 
@@ -425,6 +472,8 @@ export class FragmentStore {
       isFailed: (r.is_failed as boolean) ?? false,
       agent: (r.agent as string) ?? "unknown",
       isExpired: (r.is_expired as boolean) ?? false,
+      dreamAttempts: Number(r.dream_attempts ?? 0),
+      dreamRetryAfter: Number(r.dream_retry_after ?? 0),
     }));
   }
 

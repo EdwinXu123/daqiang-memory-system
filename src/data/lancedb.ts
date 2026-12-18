@@ -19,6 +19,7 @@ import {
   Float32,
   Utf8,
   Int64,
+  Int32,
   List,
   Bool,
 } from "apache-arrow";
@@ -116,6 +117,9 @@ export class LanceDBClient {
       new Field("is_failed", new Bool(), false),
       new Field("agent", new Utf8(), false),
       new Field("is_expired", new Bool(), false),
+      // 失败重试：失败计数 + 下次可重试时间（毫秒时间戳，0=立即可试）
+      new Field("dream_attempts", new Int32(), false),
+      new Field("dream_retry_after", new Int64(), false),
     ]);
   }
 
@@ -172,8 +176,10 @@ export class LanceDBClient {
       const hasIsFailed = existingFields.includes("is_failed");
       const hasAgent = existingFields.includes("agent");
       const hasIsExpired = existingFields.includes("is_expired");
+      const hasDreamAttempts = existingFields.includes("dream_attempts");
+      const hasDreamRetryAfter = existingFields.includes("dream_retry_after");
 
-      if (hasIsDreamed && hasIsFailed && hasAgent && hasIsExpired) {
+      if (hasIsDreamed && hasIsFailed && hasAgent && hasIsExpired && hasDreamAttempts && hasDreamRetryAfter) {
         this.tables.set(tableName, table);
         console.log(`[LanceDB] Opened existing table: ${tableName}`);
       } else {
@@ -184,6 +190,8 @@ export class LanceDBClient {
         if (!hasIsFailed) missing.push({ name: "is_failed", valueSql: "false" });
         if (!hasAgent) missing.push({ name: "agent", valueSql: "'unknown'" });
         if (!hasIsExpired) missing.push({ name: "is_expired", valueSql: "false" });
+        if (!hasDreamAttempts) missing.push({ name: "dream_attempts", valueSql: "0" });
+        if (!hasDreamRetryAfter) missing.push({ name: "dream_retry_after", valueSql: "0" });
         console.log(`[LanceDB] ${tableName} 缺列 [${missing.map(m => m.name).join(", ")}]，用 addColumns 补齐`);
         await table.addColumns(missing);
         this.tables.set(tableName, table);
@@ -211,6 +219,8 @@ export class LanceDBClient {
           is_failed: false,
           agent: "system",
           is_expired: false,
+          dream_attempts: 0,
+          dream_retry_after: BigInt(0),
         },
       ];
       const table = await this.createTableWithSchema(tableName, schema, dummyData);
