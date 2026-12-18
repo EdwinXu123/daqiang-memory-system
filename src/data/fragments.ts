@@ -436,12 +436,13 @@ export class FragmentStore {
     if (ids.length === 0) return 0;
     const table = this.toTable(await this.db.getFragmentsTable());
     const unique = [...new Set(ids)];
-    const whereClause = `id IN (${unique.map(id => `'${id.replace(/'/g, "''")}'`).join(', ')})`;
-    const before = await table.query().where(whereClause).toArray();
+    const whereClause = `id IN (${unique.map(id => `'${this.escapeString(id)}'`).join(', ')})`;
+    // 只数行数不读整行：碎片带 1024 维向量，全读回来只为算个数太亏
+    const before = await (table as any).countRows(whereClause);
+    if (before === 0) return 0;
     await table.delete(whereClause);
-    const after = await table.query().where(whereClause).toArray();
     this.cache = null;
-    return before.length - after.length;
+    return before;
   }
 
   async deleteExpiredFragments(cleanupAgeDays: number = 90): Promise<number> {

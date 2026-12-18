@@ -110,6 +110,22 @@ describe("MemoryMDStore - 文件层集成", () => {
     expect(fs.existsSync(filePath)).toBe(true);
   });
 
+  it("flush() 立即落盘待写修改，并取消防抖定时器", () => {
+    jest.useFakeTimers();
+    writeFixture();
+    const store = newStore();
+    store.load();
+    const saveSpy = jest.spyOn(store, "save");
+    store.get("mem-a"); // dirty + 装了定时器
+
+    store.flush();
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+
+    // 定时器已被取消：再走 5 秒不会重复保存
+    jest.advanceTimersByTime(5000);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("save() 写盘后可由新实例 load() 读回 id / 评分 / 标签 / 访问次数", () => {
     writeFixture();
     const store = newStore({ autoSave: false });

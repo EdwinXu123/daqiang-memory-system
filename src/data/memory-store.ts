@@ -79,7 +79,17 @@ export class MemoryStore {
     qNorm = Math.sqrt(qNorm);
 
     const table = await this.db.getMemoryTable();
-    const rows = await table.query().toArray();
+
+    // 先向量检索捞最相近的一小撮，再精确比余弦：
+    // 全表扫要每条都读一遍 1024 维向量，2000 条以上每次 add() 都要等几秒。
+    // 召回短名单用的距离排序与余弦排序在阈值 0.92 附近足够接近，漏掉的最多是一条冗余，不会误杀。
+    let rows: any[];
+    try {
+      rows = await (table as any).vectorSearch(embedding).limit(20).toArray();
+    } catch {
+      // 空表 / 没有向量索引时检索会失败：退回全表扫，保证功能不丢
+      rows = await table.query().toArray();
+    }
 
     let best: { id: string; sim: number } | null = null;
     for (const r of rows) {

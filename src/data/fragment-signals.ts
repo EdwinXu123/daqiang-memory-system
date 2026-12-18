@@ -104,8 +104,8 @@ export class FragmentSignalStore {
       const table = await this.db.getSignalsTable();
       const safeId = this.escapeString(fragmentId);
       // 列名大小写敏感，必须加反引号（这个 SQL 方言里双引号是字符串字面量，不是标识符）
-      const results = await (table as any).query().where(`\`fragmentId\` = '${safeId}'`).toArray();
-      return results.length;
+      // 只数行数，不把整行读回来
+      return await (table as any).countRows(`\`fragmentId\` = '${safeId}'`);
     } catch (error) {
       console.warn(`[FragmentSignalStore] getRecallCount failed: ${(error as Error).message}`);
       return 0;
@@ -119,7 +119,10 @@ export class FragmentSignalStore {
     try {
       const table = await this.db.getSignalsTable();
       const safeId = this.escapeString(fragmentId);
-      const results = await (table as any).query().where(`\`fragmentId\` = '${safeId}'`).toArray();
+      const results = await (table as any).query()
+        .where(`\`fragmentId\` = '${safeId}'`)
+        .select(["queryHash"])
+        .toArray();
       const uniqueQueries = new Set(results.map((r: any) => r.queryHash));
       return uniqueQueries.size;
     } catch (error) {
@@ -199,7 +202,11 @@ export class FragmentSignalStore {
   }>> {
     try {
       const table = await this.db.getSignalsTable();
-      const results = await (table as any).query().where("1=1").toArray();
+      // 只取统计需要的四列：整行读回来（含 query 全文）在几千行时白占内存
+      const results = await (table as any).query()
+        .where("1=1")
+        .select(["fragmentId", "queryHash", "relevanceScore", "retrievedAt"])
+        .toArray();
 
       const statsMap = new Map();
 

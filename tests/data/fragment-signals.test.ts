@@ -177,10 +177,48 @@ describe("FragmentSignalStore - Integration", () => {
   });
 });
 
+describe("FragmentSignalStore - 信号保留清理", () => {
+  it("deleteOlderThan 按截止时间删除并返回条数", async () => {
+    const deletes: string[] = [];
+    let remaining = 4;
+    const table = {
+      countRows: async (_where?: string) => remaining,
+      delete: async (where: string) => { deletes.push(where); remaining = 0; },
+    };
+    const db = { getSignalsTable: async () => table } as unknown as LanceDBClient;
+    const store = new FragmentSignalStore(db);
+
+    const before = Date.now();
+    expect(await store.deleteOlderThan(180)).toBe(4);
+    expect(deletes).toHaveLength(1);
+
+    const cutoff = Number(deletes[0].match(/retrievedAt < (\d+)/)![1]);
+    const expected = before - 180 * 24 * 60 * 60 * 1000;
+    expect(Math.abs(cutoff - expected)).toBeLessThan(5000);
+  });
+
+  it("没有过期数据时不发 delete", async () => {
+    const del = jest.fn();
+    const table = { countRows: async () => 0, delete: del };
+    const db = { getSignalsTable: async () => table } as unknown as LanceDBClient;
+    const store = new FragmentSignalStore(db);
+
+    expect(await store.deleteOlderThan(180)).toBe(0);
+    expect(del).not.toHaveBeenCalled();
+  });
+});
+
 describe("FragmentSignalStore - 聚合逻辑（伪表返回普通 number 行）", () => {
   /** 只实现查询链路的假表：where 条件被忽略，直接返回给定行 */
   const fakeDb = (rows: any[]): LanceDBClient => {
-    const table = { query: () => ({ where: () => ({ toArray: async () => rows }) }) };
+    const afterWhere = () => ({
+      select: () => ({ toArray: async () => rows }),
+      toArray: async () => rows,
+    });
+    const table = {
+      countRows: async () => rows.length,
+      query: () => ({ where: () => afterWhere() }),
+    };
     return { getSignalsTable: async () => table } as unknown as LanceDBClient;
   };
 
