@@ -223,6 +223,9 @@ describe("DreamLoop 分支 - 真实 LanceDB", () => {
     });
     await loop.run(true);
     expect(dreamingService.consolidate).toHaveBeenCalledTimes(1);
+    // 零产出也要记一次冷却，避免同一批每轮抢占
+    expect((await td.fragments.getById(f1))!.dreamAttempts).toBe(1);
+    await td.fragments.resetDreamTags([f1]);
     empty = false;
     const res2 = await loop.run(true);
     expect(res2.added).toBe(1);
@@ -242,6 +245,11 @@ describe("DreamLoop 分支 - 真实 LanceDB", () => {
 
     const res2 = await loop.run(true);
     expect(res2.triggered).toBe(true);
+    // markDreamed 也失败了 → markFailed 给了冷却，下一轮不会立刻取到
+    expect((await td.fragments.getById(f1))!.isDreamed).toBe(false);
+    await td.fragments.resetDreamTags([f1]);
+    const res3 = await loop.run(true);
+    expect(res3.triggered).toBe(true);
     expect((await td.fragments.getById(f1))!.isDreamed).toBe(true);
   });
 
@@ -619,7 +627,7 @@ describe("DreamLoop 内部保护分支 - 假 store", () => {
     expect((dreaming.consolidate.mock.calls as any[])[0][0]).toHaveLength(2);
   });
 
-  it("prompt 过长：单条内容截断到上限而不是整批丢弃", async () => {
+  it("prompt 过长：只处理能放下的前缀，不截断内容", async () => {
     const frags = [
       { id: "f1", content: "a".repeat(30000), timestamp: 1 },
       { id: "f2", content: "b".repeat(30000), timestamp: 2 },
@@ -627,9 +635,10 @@ describe("DreamLoop 内部保护分支 - 假 store", () => {
     const { loop, dreaming } = makeFakeLoop({ getUndreamed: async () => frags });
     await loop.run(true);
     const passed: any[] = (dreaming.consolidate.mock.calls as any[])[0][0];
-    expect(passed[0].content).toHaveLength(801);
-    expect(passed[0].content.endsWith("…")).toBe(true);
-    expect(passed[1].content).toHaveLength(801);
+    // 50K 预算只放得下第一条，第二条留到下一批；内容原样，绝不截断后还标已做梦
+    expect(passed).toHaveLength(1);
+    expect(passed[0].content).toHaveLength(30000);
+    expect(passed[0].content.endsWith("…")).toBe(false);
   });
 
   it("查询连续失败达上限：放弃本轮，不挂死", async () => {

@@ -43,8 +43,8 @@ describe("IntentAnalyzer.analyze", () => {
       { type: "skill", query: "Agnes 配置流程", confidence: 0 },
       { type: "memory", query: "没有置信度", confidence: 0.5 },
     ]);
-    // 实现里 originalQuery 固定为 ''（只有兜底路径才带原始 query）
-    expect(out.originalQuery).toBe("");
+    // originalQuery 必须是调用方传进来的原查询（曾经固定为 ''，导致解析失败时下游检索空串）
+    expect(out.originalQuery).toBe("大哥的 Agnes 配置");
     // 查询被塞进 prompt，operation 固定为 intent_analysis
     const [prompt, operation] = llm.complete.mock.calls[0];
     expect(prompt).toContain("大哥的 Agnes 配置");
@@ -65,16 +65,17 @@ describe("IntentAnalyzer.analyze", () => {
     expect(out.typedQueries).toEqual([]);
   });
 
-  it("LLM 返回非 JSON：解析失败走兜底（空 query 默认 memory 0.5）", async () => {
+  it("LLM 返回非 JSON：解析失败走兜底，保留原查询", async () => {
     const out = await new IntentAnalyzer(fakeLLM("我觉得你想找配置")).analyze("配置");
 
     expect(out.intent).toBe("auto-detected");
-    expect(out.typedQueries).toEqual([{ type: "memory", query: "", confidence: 0.5 }]);
+    // 兜底必须带原查询（曾经是空串，下游会检索空字符串、静默零结果）
+    expect(out.typedQueries).toEqual([{ type: "memory", query: "配置", confidence: 0.8 }]);
   });
 
-  it("JSON 缺 queries 字段：解析抛错后同样走兜底", async () => {
+  it("JSON 缺 queries 字段：解析抛错后同样走兜底，保留原查询", async () => {
     const out = await new IntentAnalyzer(fakeLLM('{"intent":"x"}')).analyze("文档");
-    expect(out.typedQueries).toEqual([{ type: "memory", query: "", confidence: 0.5 }]);
+    expect(out.typedQueries).toEqual([{ type: "resource", query: "文档", confidence: 0.8 }]);
   });
 
   it("LLM 调用抛错：兜底按关键词拆出 memory/resource/skill", async () => {

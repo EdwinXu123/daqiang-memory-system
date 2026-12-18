@@ -138,8 +138,12 @@ describe("DreamLoop 端到端 - Integration", () => {
     const after1 = await fragmentStore.getById(f1);
     expect(after1!.isDreamed).toBe(false);
     expect(after1!.isFailed).toBe(false);
+    // 失败必须记一次冷却（否则毒批次每轮都排最前、后面全饿死）
+    expect(after1!.dreamAttempts).toBe(1);
+    expect(after1!.dreamRetryAfter).toBeGreaterThan(Date.now());
 
     fail = false;
+    await fragmentStore.resetDreamTags([f1]); // 跳过冷却，模拟冷却过期
     const res2 = await loop.run(true);
     expect(res2.processedFragments).toBe(1);
     expect(res2.added).toBe(1);

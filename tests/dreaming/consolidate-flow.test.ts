@@ -288,7 +288,7 @@ describe("去重（dedup）", () => {
     );
   });
 
-  it("内容完全相同的两条不会被去重（只按相似度去重不同内容）", async () => {
+  it("内容完全相同的两条会被去重", async () => {
     const same = "大哥的公司搬到了深圳南山区科技园";
     const llm = makeLlm({
       summarize: () => entries([{ content: same }, { content: same }]),
@@ -301,7 +301,7 @@ describe("去重（dedup）", () => {
     const svc = new DreamingService(llm as any, emb as any);
 
     const out = await svc.consolidate([frag("f1", "a"), frag("f2", "b")], []);
-    expect(out).toHaveLength(2);
+    expect(out).toHaveLength(1);
   });
 });
 
