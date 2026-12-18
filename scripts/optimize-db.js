@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * LanceDB 空间回收：compact 小文件 + 清理历史版本
- * 用法: node scripts/optimize-db.js [表名...]   不带参数=全部
- * 注意: cleanupOlderThan = new Date() 表示删除除当前版本外的所有历史版本（不可逆）
+ * 用法: node scripts/optimize-db.js [表名...] [--apply]
+ *   默认只预览（统计行数/文件数/占用），不动数据；
+ *   加 --apply 才真正执行，且 cleanupOlderThan = new Date() 会删除除当前版本外的所有历史版本（不可逆）。
  */
 const lancedb = require('@lancedb/lancedb');
 const fs = require('fs');
@@ -28,9 +29,16 @@ function dirStats(dir) {
 }
 
 (async () => {
-  const targets = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
+  const args = process.argv.slice(2);
+  const apply = args.includes('--apply');
+  const tableArgs = args.filter(a => !a.startsWith('--'));
+  const targets = tableArgs.length ? tableArgs : ALL;
   const db = await lancedb.connect(DB);
   let totalSavedMb = 0;
+
+  if (!apply) {
+    console.log('预览模式（默认）：只看不删。确认后加 --apply 才执行 compact + 清理历史版本。\n');
+  }
 
   for (const name of targets) {
     const dir = path.join(DB, `${name}.lance`);
@@ -40,6 +48,12 @@ function dirStats(dir) {
 
     const rowsBefore = await table.countRows();
     const before = dirStats(dir);
+
+    if (!apply) {
+      console.log(`${name}: 行数 ${rowsBefore} | 文件 ${before.files} | 空间 ${before.mb}M（未执行）`);
+      continue;
+    }
+
     const t0 = Date.now();
 
     let stats;
@@ -63,5 +77,5 @@ function dirStats(dir) {
     );
   }
 
-  console.log(`\n合计回收 ${totalSavedMb.toFixed(1)} MB`);
+  if (apply) console.log(`\n合计回收 ${totalSavedMb.toFixed(1)} MB`);
 })().catch(e => { console.error('ERR', e.message); process.exitCode = 1; });

@@ -21,7 +21,6 @@ export interface ArchivedMemory {
   lastReferenced: number;       // 最后被引用时间
   nextReviewAt: number;         // 下次审查时间（180天后）
   sourceFragments: string[];    // 来源碎片 IDs
-  agent?: string;               // 来源 agent
 }
 
 export interface AddArchiveOptions {
@@ -335,8 +334,7 @@ export class ArchiveStore {
       demotedAt: Number(r.demotedAt),
       lastReferenced: Number(r.lastReferenced),
       nextReviewAt: Number(r.nextReviewAt) || 0,
-      sourceFragments: this.parseSourceFragments(r.sourceFragments),
-      agent: r.agent ?? "unknown"
+      sourceFragments: this.parseSourceFragments(r.sourceFragments)
     } as ArchivedMemory));
   }
 

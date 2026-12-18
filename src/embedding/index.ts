@@ -32,19 +32,87 @@ export class EmbeddingService {
    */
   async embed(text: string): Promise<number[]> {
     const cacheKey = this.normalizeText(text);
+    const cached = this.cacheGet(cacheKey);
+    if (cached) return cached;
 
-    // 命中缓存 → 移到末尾（MRU），实现真正的 LRU 淘汰
-    if (this.cache.has(cacheKey)) {
-      const val = this.cache.get(cacheKey)!;
-      this.cache.delete(cacheKey);
-      this.cache.set(cacheKey, val);
-      return val;
+    const [embedding] = await this.requestEmbeddings(text);
+    this.cacheSet(cacheKey, embedding);
+    return embedding;
+  }
+
+  /**
+   * 批量生成 embedding：一次请求发整批（服务端支持数组 input），
+   * 失败的位置返回 null（不返回零向量：零向量写进库里等于这条记忆永远检索不到）
+   */
+  async embedBatch(texts: string[], batchSize: number = 10, delayMs: number = 500): Promise<(number[] | null)[]> {
+    const results: (number[] | null)[] = new Array(texts.length).fill(null);
+
+    // 先吃缓存，只把未命中的发出去
+    const pending: number[] = [];
+    texts.forEach((t, i) => {
+      const hit = this.cacheGet(this.normalizeText(t));
+      if (hit) results[i] = hit;
+      else pending.push(i);
+    });
+
+    let failedCount = 0;
+    for (let s = 0; s < pending.length; s += batchSize) {
+      const idxs = pending.slice(s, s + batchSize);
+      const batch = idxs.map(i => texts[i]);
+
+      let vectors: number[][] | null = null;
+      try {
+        vectors = await this.requestEmbeddings(batch);
+      } catch {
+        // 重试一次：限流/瞬时 5xx 很常见
+        await this.delay(Math.max(delayMs, 1000));
+        try {
+          vectors = await this.requestEmbeddings(batch);
+        } catch {
+          vectors = null;
+        }
+      }
+
+      if (vectors) {
+        idxs.forEach((i, k) => {
+          results[i] = vectors![k];
+          this.cacheSet(this.normalizeText(texts[i]), vectors![k]);
+        });
+      } else {
+        // 整批失败（可能只是其中一条有毒）：退化为逐条，能救一条是一条
+        for (let k = 0; k < idxs.length; k++) {
+          const i = idxs[k];
+          try {
+            results[i] = await this.embed(texts[i]);
+          } catch (e: any) {
+            console.warn(`[EmbeddingService] embedBatch 失败（已重试）: ${e.message}`);
+            failedCount++;
+            results[i] = null;
+          }
+          if (k < idxs.length - 1) await this.delay(delayMs);
+        }
+      }
+
+      if (s + batchSize < pending.length) await this.delay(delayMs);
     }
 
+    if (failedCount > 0) {
+      console.warn(`[EmbeddingService] embedBatch 完成: ${texts.length} 条中 ${failedCount} 条失败`);
+    }
+
+    return results;
+  }
+
+  /**
+   * 调 /embeddings 接口（单条或整批），返回按输入顺序排列并校验过的向量。
+   * OpenAI 兼容接口的 data[].index 不保证顺序，按 index 重排。
+   */
+  private async requestEmbeddings(input: string | string[]): Promise<number[][]> {
+    const expected = Array.isArray(input) ? input.length : 1;
     const response = await fetch(`${this.options.baseURL}/embeddings`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer dummy" },
-      body: JSON.stringify({ model: this.options.model, input: text }),
+      body: JSON.stringify({ model: this.options.model, input }),
       // 没有超时的话，服务卡住时请求永不返回，整个检索/做梦无限挂起，接不住的只有永不 settle 的 Promise
       signal: AbortSignal.timeout(30_000),
     });
@@ -53,70 +121,48 @@ export class EmbeddingService {
       throw new Error(`Embedding API error: ${response.status}`);
     }
 
-    const data = await response.json() as { data?: Array<{embedding?: number[]}> };
-    const embedding = data?.data?.[0]?.embedding;
-    if (!embedding || !Array.isArray(embedding)) {
-      throw new Error(`Embedding API error: unexpected response format`);
-    }
-    // 维度与数值校验：服务端换了模型（如 768 维）时直接报错，
-    // 不然混合维度的向量会静默入库，之后检索要么全 0 要么抛错，表现成「怎么都搜不到」
-    if (embedding.length !== this.options.dimensions) {
-      throw new Error(`Embedding API error: dimension mismatch (got ${embedding.length}, expected ${this.options.dimensions})`);
-    }
-    if (!embedding.every((v) => Number.isFinite(v))) {
-      throw new Error(`Embedding API error: non-finite values in embedding`);
+    const data = await response.json() as { data?: Array<{ embedding?: number[]; index?: number }> };
+    const items = data?.data;
+    if (!Array.isArray(items) || items.length !== expected) {
+      throw new Error(`Embedding API error: unexpected response format (got ${items?.length ?? 0}, expected ${expected})`);
     }
 
+    const ordered = [...items].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    return ordered.map(item => {
+      const embedding = item.embedding;
+      if (!embedding || !Array.isArray(embedding)) {
+        throw new Error(`Embedding API error: unexpected response format`);
+      }
+      // 维度与数值校验：服务端换了模型（如 768 维）时直接报错，
+      // 不然混合维度的向量会静默入库，之后检索要么全 0 要么抛错，表现成「怎么都搜不到」
+      if (embedding.length !== this.options.dimensions) {
+        throw new Error(`Embedding API error: dimension mismatch (got ${embedding.length}, expected ${this.options.dimensions})`);
+      }
+      if (!embedding.every((v) => Number.isFinite(v))) {
+        throw new Error(`Embedding API error: non-finite values in embedding`);
+      }
+      return embedding;
+    });
+  }
+
+  /** 读缓存并移到末尾（MRU），实现真正的 LRU 淘汰 */
+  private cacheGet(key: string): number[] | undefined {
+    if (!this.cache.has(key)) return undefined;
+    const val = this.cache.get(key)!;
+    this.cache.delete(key);
+    this.cache.set(key, val);
+    return val;
+  }
+
+  private cacheSet(key: string, embedding: number[]): void {
+    this.cache.delete(key);
     // 真正的 LRU 淘汰：Map 按插入顺序排列，删除最旧的（头部）
     while (this.cache.size >= this.CACHE_MAX_SIZE) {
       const firstKey = this.cache.keys().next().value;
       if (firstKey !== undefined) this.cache.delete(firstKey);
       else break;
     }
-    this.cache.set(cacheKey, embedding);
-
-    return embedding;
-  }
-
-  /**
-   * 批量生成 embedding
-   * 失败的位置返回 null（不返回零向量：零向量写进库里等于这条记忆永远检索不到）
-   */
-  async embedBatch(texts: string[], batchSize: number = 10, delayMs: number = 500): Promise<(number[] | null)[]> {
-    const results: (number[] | null)[] = [];
-    let failedCount = 0;
-
-    for (let i = 0; i < texts.length; i += batchSize) {
-      const batch = texts.slice(i, i + batchSize);
-      // 每批内串行处理，每条之间间隔 delayMs（避免 Ollama 429/500）
-      for (let j = 0; j < batch.length; j++) {
-        const text = batch[j];
-        try {
-          const embedding = await this.embed(text);
-          results.push(embedding);
-        } catch (e: any) {
-          // 重试一次：限流/瞬时 5xx 很常见
-          await this.delay(Math.max(delayMs, 1000));
-          try {
-            results.push(await this.embed(text));
-          } catch (e2: any) {
-            console.warn(`[EmbeddingService] embedBatch 失败（已重试）: ${e2.message}`);
-            failedCount++;
-            results.push(null);
-          }
-        }
-        // 按索引判断末条：同批有重复文本时 indexOf 永远返回第一个下标，延迟会错位
-        if (j < batch.length - 1) {
-          await this.delay(delayMs);
-        }
-      }
-    }
-
-    if (failedCount > 0) {
-      console.warn(`[EmbeddingService] embedBatch 完成: ${texts.length} 条中 ${failedCount} 条失败`);
-    }
-
-    return results;
+    this.cache.set(key, embedding);
   }
 
   /**

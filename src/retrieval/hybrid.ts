@@ -431,6 +431,15 @@ export class HybridRetrieval {
   }
 
   /**
+   * L2 写入后调用：下次关键词检索直接重建索引，不用干等 60 秒 TTL。
+   * 跨进程写入（cron 做梦子进程）仍然只能靠 TTL 兜住。
+   */
+  invalidateLayer2Index(): void {
+    this.layer2Bm25 = null;
+    this.layer2Bm25At = 0;
+  }
+
+  /**
    * L2 的 BM25 索引（缓存 60 秒）。
    * 只索引 id + content，避免把 1024 维 embedding 全量拉进内存。
    */

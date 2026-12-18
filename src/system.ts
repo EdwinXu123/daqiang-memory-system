@@ -507,6 +507,9 @@ export class MemorySystem {
       // 从 L3 删除(一条记忆只存在于 L2 或 L3)
       await this.archives.delete(archive.id);
 
+      // L2 有新行：关键词索引立即失效（不等 60 秒 TTL）
+      this.retrieval.invalidateLayer2Index();
+
       // L1 同步延后到本次检索结束统一做（syncToLayer1 是全量操作，逐条同步会重复全量重建）
       this.markLayer1Dirty();
 
@@ -604,6 +607,9 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
       // 4. 标记碎片为 dreamed(幂等,重复执行无害)
       await this.fragments.markDreamed([fragment.id]);
 
+      // L2 有新行：关键词索引立即失效（不等 60 秒 TTL）
+      this.retrieval.invalidateLayer2Index();
+
       // L1 同步延后到本次检索结束统一做（syncToLayer1 是全量操作，逐条同步会重复全量重建）
       this.markLayer1Dirty();
 
@@ -619,7 +625,12 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
    * @param force 跳过定时检查，强制执行（用于 cron 触发）
    */
   async runDream(force = false): Promise<DreamResult> {
-    return await this.dreamLoop.run(force);
+    try {
+      return await this.dreamLoop.run(force);
+    } finally {
+      // 做梦会批量改 L2：关键词索引立即失效（不等 60 秒 TTL）
+      this.retrieval.invalidateLayer2Index();
+    }
   }
 
   /**

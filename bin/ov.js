@@ -51,7 +51,8 @@ Memory System CLI
       const content = args[1];
       if (!content) {
         console.error('错误: 请提供内容');
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       const embedding = await embeddingService.embed(content);
       const id = await system.memories.add({
@@ -66,7 +67,8 @@ Memory System CLI
       const showTrace = args.includes('--trace');
       if (!query) {
         console.error('错误: 请提供查询');
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       const results = await system.retrieve(query, 10, undefined, true);
       if (results.length === 0) {
@@ -91,7 +93,8 @@ Memory System CLI
       const ids = args.slice(1).filter(a => !a.startsWith('--'));
       if (ids.length === 0) {
         console.error(`错误: 请提供记忆 ID（ov ${command} <id>）`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       const value = command === 'pin';
       for (const id of ids) {
@@ -113,7 +116,8 @@ Memory System CLI
       const ids = args.slice(1).filter(a => !a.startsWith('--'));
       if (ids.length === 0) {
         console.error(`错误: 请提供记忆 ID（ov ${command} <id>）`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       const invalid = command === 'invalidate';
       for (const id of ids) {
@@ -139,7 +143,8 @@ Memory System CLI
       const noBackup = args.includes('--no-backup');
       if (ids.length === 0) {
         console.error('错误: 请提供记忆 ID（ov delete <id> [id...] [--yes]）');
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       const found = [];
       const missing = [];
