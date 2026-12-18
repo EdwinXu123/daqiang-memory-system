@@ -318,7 +318,7 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 
 ## 10. 修复记录（本轮之后）
 
-验证门槛：每次提交前 `npx tsc --noEmit` + `npx jest` + `npm run build`。测试基线 19 suites / 72 tests → 40 suites / 345 tests；真实覆盖率（`collectCoverageFrom` 全量 `src/**/*.ts`）语句 73.4% / 分支 64.7% / 函数 71.0% / 行 75.8%。
+验证门槛：每次提交前 `npx tsc --noEmit` + `npx jest` + `npm run build`。测试基线 19 suites / 72 tests → 46 suites / 427 tests；真实覆盖率（`collectCoverageFrom` 全量 `src/**/*.ts`）语句 86.8% / 分支 75.8% / 函数 84.0% / 行 88.5%。
 
 | 提交 | 内容 |
 |---|---|
@@ -339,12 +339,16 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 | `9521505` | `MemorySystem` 门面 23 例（`system.ts` 0% → 74.5%） |
 | `826eff0` | scheduler / optimize / rerank / archive / hybrid 内部逻辑测试 |
 | `c4ec758` | 测试补齐到 40 套件 / 345 用例，真实覆盖率 73.4%；jest 门槛上调至 72/63/69/74 |
+| `f37ec9d` | event-extractor / resource-store / skill-store 测试；固定三个已知 bug（camelCase 列名小写化、SkillStore.add Int64、tags/triggers 读回为空） |
+| `174f55b` | dreamloop / fragments / lancedb 分支测试；46 套件 / 427 用例，真实覆盖率 86.8%，门槛上调至 85/74/82/87 |
 | hook `dab0739` | 会话摘要用上一轮活动时间判定、不 close 全局单例、未实现时只提示一次；HOOK.md 提交 |
 
 已修的 P0：#1–#15。已修的 P1：全部 10 条。
 
 **仍未修**（不是遗忘，是排在后面）：
 
+- 测试实测出但未修的缺陷：`ResourceStore.getByType`、`SkillStore.incrementUsage`、`FragmentStore.getBySessionId` 的 camelCase 列名被 DataFusion 小写化；`SkillStore.add` 在新库报 Int64 列错误（`addBatch` 正常）；`tags`/`triggers` 写入后读回为空；`fragment-signals` 的按列过滤异常被吞、统计恒为默认值；`profile.upsert` 双重转义；`memory-md` 把 `---` 收进正文；`parseMemoryEntries` 遇 `null` 条目抛错；`dreamloop` 的 `pruned/deleted` 恒为 0、零产出时保存的 checkpoint 会被收尾清掉。
+- 新建的 `archived_memory` 表 embedding 被推断成 `List<Float64>`，`vectorSearch` 不可用（真库 schema 待核实）。
 - SkillExtractor 已被彻底删除（大哥确认不要这个功能）；skills 表与 SkillStore 还在（检索的 target_type=skill 仍用它）。
 - L3 / L4 仍用 LanceDB 原生 FTS → 中文召回同样差（L3 目前为空，L4 只是兜底）。有数据再说。
 - hook 里的会话摘要逻辑已删除（`MemorySystem` 没有 `generateSessionSummary`，大哥确认不做）。
