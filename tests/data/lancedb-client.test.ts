@@ -94,11 +94,12 @@ describe("LanceDBClient 生命周期 - Integration", () => {
     await c.close();
   });
 
-  it("getResourceTable / getSkillTable 在未 init 时报错", async () => {
+  it("getResourceTable / getSkillTable 在未显式 init 时自动初始化", async () => {
     const c = new LanceDBClient({ dbPath: newDir() });
     await c.connect();
-    await expect(c.getResourceTable()).rejects.toThrow("Resources table not initialized. Call init() first.");
-    await expect(c.getSkillTable()).rejects.toThrow("Skills table not initialized. Call init() first.");
+    // ensureConnected 会补上 init：不再要求调用方记得先 init（忘了就是 "not initialized" 报错）
+    await expect(c.getResourceTable()).resolves.toBeDefined();
+    await expect(c.getSkillTable()).resolves.toBeDefined();
     await c.close();
   });
 
