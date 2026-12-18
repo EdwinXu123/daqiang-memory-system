@@ -65,6 +65,11 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
         });
       }
 
+      // LLM 返回空数组时不能什么都不查：退回原始查询
+      if (typedQueries.length === 0) {
+        typedQueries = [{ type: 'all', query }];
+      }
+
       // Step 2: 分别检索每种类型
       const allResults = new Map<string, MemoryWithSummary>();
       
@@ -76,7 +81,13 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
           });
           
           for (const r of results) {
-            allResults.set(r.id, r);
+            // 同一 id 被多个类型命中时保留分数更高的那次，而不是最后写入的那次
+            const prev = allResults.get(r.id);
+            const rScore = (r as any).combinedScore ?? 0;
+            const prevScore = (prev as any)?.combinedScore ?? 0;
+            if (!prev || rScore > prevScore) {
+              allResults.set(r.id, r);
+            }
           }
           
           trace.step(`search_${tq.type}`, {

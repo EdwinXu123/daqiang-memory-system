@@ -103,8 +103,13 @@ export class SynapsePruner {
       // 信号权重调整
       let adjustedScore = mem.score;
       if (signalCfg) {
-        const stats = signalStats.get(mem.id) ?? { recallCount: 0, uniqueQueries: 0 };
-        adjustedScore = mem.score + this.signalBoost(mem.id, stats, signalCfg);
+        // 没有信号记录 = 从未被检索过（新记忆就是这样），不能等同于「零召回」去扣分，
+        // 否则每条新记忆都被扣 1 分，实际门槛从 5 悄悄涨到 6
+        // （dreamloop 传进来的还是落库前的临时 id，永远查不到信号）。
+        const stats = signalStats.get(mem.id);
+        if (stats) {
+          adjustedScore = mem.score + this.signalBoost(mem.id, stats, signalCfg);
+        }
       }
 
       if (adjustedScore >= (this.options.coldStartMinScore ?? 5)) {
@@ -132,9 +137,8 @@ export class SynapsePruner {
       if (totalLines + lines <= maxLines) {
         result.push(mem);
         totalLines += lines;
-      } else {
-        break;
       }
+      // 放不下就跳过这一条：break 会让一条长记忆把后面所有短记忆一起丢掉
     }
 
     return result;

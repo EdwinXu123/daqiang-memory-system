@@ -25,12 +25,20 @@ interface SecretPattern {
 }
 
 const SECRET_PATTERNS: SecretPattern[] = [
-  // GitHub PAT (ghp_)
-  { name: "github_pat", regex: /ghp_[a-zA-Z0-9]{36}/g, replacement: "ghp_[REDACTED]" },
-  // OpenAI API Key (sk-)
-  { name: "openai_key", regex: /sk-[a-zA-Z0-9]{20,}/g, replacement: "[REDACTED_API_KEY]" },
+  // GitHub PAT（ghp_ / gho_ / ghs_ / ghu_ / github_pat_）
+  { name: "github_pat", regex: /\b(?:gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,})\b/g, replacement: "ghp_[REDACTED]" },
+  // OpenAI / Anthropic 等 API Key（sk-，允许中间有 -，如 sk-proj-、sk-ant-）
+  { name: "openai_key", regex: /\bsk-[a-zA-Z0-9][a-zA-Z0-9_-]{18,}/g, replacement: "[REDACTED_API_KEY]" },
+  // Slack token
+  { name: "slack_token", regex: /\bxox[abprs]-[a-zA-Z0-9-]{10,}/g, replacement: "[REDACTED_SLACK_TOKEN]" },
+  // Google API key
+  { name: "google_api_key", regex: /\bAIza[0-9A-Za-z_-]{35}\b/g, replacement: "[REDACTED_GOOGLE_KEY]" },
+  // JWT
+  { name: "jwt", regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, replacement: "[REDACTED_JWT]" },
   // Bearer token
   { name: "bearer_token", regex: /Bearer\s+[a-zA-Z0-9\-_\.]+/gi, replacement: "Bearer [REDACTED]" },
+  // Basic auth
+  { name: "basic_auth", regex: /Basic\s+[A-Za-z0-9+\/=]{8,}/gi, replacement: "Basic [REDACTED]" },
   // API key / api_key
   { name: "api_key", regex: /(api[_-]?key)["\s:=]+["']?([a-zA-Z0-9\-_]{8,})["']?/gi, replacement: "$1=[REDACTED]" },
   // Secret / secret_key
@@ -41,8 +49,10 @@ const SECRET_PATTERNS: SecretPattern[] = [
   { name: "token", regex: /(auth[_-]?token|access[_-]?token)["\s:=]+["']?([a-zA-Z0-9\-_]{8,})["']?/gi, replacement: "$1=[REDACTED]" },
   // AWS Access Key
   { name: "aws_key", regex: /AKIA[0-9A-Z]{16}/g, replacement: "[REDACTED_AWS_KEY]" },
-  // Database connection string
-  { name: "db_conn", regex: /((?:mysql|postgres|postgresql|mongodb|redis):\/\/)[^\s"'<>]+/gi, replacement: "$1[REDACTED_CONN_STRING]" },
+  // Database connection string（含 rediss://、带用户名密码的 URL）
+  { name: "db_conn", regex: /((?:mysql|postgres|postgresql|mongodb(?:\+srv)?|rediss?|redis|amqp):\/\/)[^\s"'<>]+/gi, replacement: "$1[REDACTED_CONN_STRING]" },
+  // PEM 私钥
+  { name: "pem_private_key", regex: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/g, replacement: "[REDACTED_PRIVATE_KEY]" },
   // Feishu Webhook
   { name: "feishu_webhook", regex: /https:\/\/open\.feishu\.cn\/open-apis\/bot\/v3\/hook\/[a-zA-Z0-9\-]+/g, replacement: "[REDACTED_FEISHU_WEBHOOK]" },
 ];

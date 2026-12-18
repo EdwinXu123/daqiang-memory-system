@@ -123,8 +123,20 @@ export function getNextRunTime(cron: string, fromDate?: Date): number {
     day.setDate(day.getDate() + dayOffset);
 
     if (!schedule.month.includes(day.getMonth() + 1)) continue;
-    if (!schedule.day.includes(day.getDate())) continue;
-    if (!schedule.weekday.includes(day.getDay())) continue;
+    // 日与星期：标准 cron 是「两者都受限时取 OR」，这里原来用 AND
+    const cronParts = cron.trim().split(/\s+/);
+    const dayRestricted = cronParts[2] !== undefined && cronParts[2] !== "*";
+    const weekdayRestricted = cronParts[4] !== undefined && cronParts[4] !== "*";
+    const dayHit = schedule.day.includes(day.getDate());
+    const wd = day.getDay();
+    // 星期字段允许 7 表示周日，而 getDay() 只返回 0-6
+    const weekdayHit = schedule.weekday.includes(wd) || (wd === 0 && schedule.weekday.includes(7));
+    if (dayRestricted && weekdayRestricted) {
+      if (!dayHit && !weekdayHit) continue;
+    } else {
+      if (!dayHit) continue;
+      if (!weekdayHit) continue;
+    }
 
     for (const h of schedule.hour) {
       for (const m of schedule.minute) {
@@ -284,14 +296,23 @@ export class CronScheduler {
     job.nextRun = nextRun;
 
     const delay = nextRun - Date.now();
-    
+    // setTimeout 的上限是 2^31-1 ms（约 24.8 天），超过会被 Node 改成 1ms：
+    // 月度任务会变成连续狂跑。超过上限就先睡到上限，醒来后重新按 cron 算。
+    const MAX_TIMEOUT = 2147483647;
+    if (delay > MAX_TIMEOUT) {
+      const timer = setTimeout(() => this.scheduleJob(job), MAX_TIMEOUT);
+      timer.unref?.();  // 不阻止短生命周期进程退出（gateway 有其他句柄保持存活）
+      this.timers.set(job.id, timer);
+      return;
+    }
+
     const timer = setTimeout(async () => {
       if (job.status === "active" && this.onExecute) {
         const maxConcurrent = job.config.maxConcurrent ?? 1;
         if (this.runningJobs.size >= maxConcurrent) {
           console.log(`[CronScheduler] Job ${job.id} skipped: ${this.runningJobs.size}/${maxConcurrent} slots busy`);
           // 重新调度下次执行（不加延迟）
-          if (job.status === "active") {
+          if (this.started && job.status === "active") {
             this.scheduleJob(job);
           }
           return;
@@ -308,12 +329,13 @@ export class CronScheduler {
         }
       }
 
-      // 重新调度下次执行
-      if (job.status === "active") {
+      // 重新调度下次执行。必须同时看 started：stop() 不改 job.status，
+      // 只按 status 判断会让正在跑的 job 结束后把定时器重新装回来，close() 形同虚设。
+      if (this.started && job.status === "active") {
         this.scheduleJob(job);
       }
     }, delay);
-
+    timer.unref?.();  // 不阻止短生命周期进程退出
     this.timers.set(job.id, timer);
   }
 }

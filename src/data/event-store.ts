@@ -8,6 +8,8 @@
  */
 
 import type { LanceDBClient } from "./lancedb";
+import { isTableNotFound } from "./lancedb";
+import { escapeString } from "./db-utils";
 import { EVENT_PATTERNS, type EventType } from "./event-patterns";
 
 export interface Event {
@@ -33,7 +35,9 @@ export class EventStore {
     try {
       await this.db.openTable("events");
       console.log("[EventStore] events table already exists");
-    } catch {
+    } catch (error) {
+      // 只有「表不存在」才建表；连接损坏/权限错误必须原样抛出，不能吞成「重建一张空表」
+      if (!isTableNotFound(error)) throw error;
       const conn = await this.db["conn"];
       if (!conn) throw new Error("LanceDB not connected");
 
@@ -244,10 +248,12 @@ export class EventStore {
    */
   private async getByContentHash(eventType: EventType, content: string): Promise<Event | null> {
     const table = await this.db.openTable("events");
-    // 简单去重：同类型 + 前 80 字符匹配
-    const prefix = content.substring(0, 80);
+    // 空表上带 where 的扫描会撞 LanceDB 的 "Cannot read empty range" 内部错误，先短路
+    if (await table.countRows() === 0) return null;
+    // 精确匹配全文去重。以前用「前 80 字符 LIKE 前缀」，两条不同事件只要开头相同
+    // 就只留一条，另一条静默丢失；前缀里的 % / _ 还会变成通配符。
     const results = await table.query()
-      .where(`event_type = '${eventType}' AND content LIKE '${prefix.replace(/'/g, "''")}%'`)
+      .where(`event_type = '${escapeString(eventType)}' AND content = '${escapeString(content)}'`)
       .limit(1)
       .toArray();
     return results.length > 0 ? this._parseEvent(results[0]) : null;

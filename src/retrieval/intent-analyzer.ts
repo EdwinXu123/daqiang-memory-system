@@ -91,7 +91,7 @@ export class IntentAnalyzer {
     try {
       const response = await this.llm.complete(prompt, 'intent_analysis');
 
-      const parsed = this.parseIntentResponse(response);
+      const parsed = this.parseIntentResponse(response, query);
       return parsed;
     } catch (error) {
       console.warn('[IntentAnalyzer] 分析失败，使用默认策略:', error);
@@ -102,7 +102,7 @@ export class IntentAnalyzer {
   /**
    * 解析 LLM 响应
    */
-  private parseIntentResponse(response: string): IntentAnalysis {
+  private parseIntentResponse(response: string, originalQuery: string = ''): IntentAnalysis {
     try {
       // 尝试从 markdown 代码块中提取 JSON
       const jsonMatch = response.match(/\{[\s\S]*\}/);
@@ -118,7 +118,7 @@ export class IntentAnalyzer {
       };
 
       return {
-        originalQuery: '',
+        originalQuery,
         intent: data.intent || 'unknown',
         typedQueries: data.queries.map(q => ({
           type: q.type,
@@ -127,7 +127,8 @@ export class IntentAnalyzer {
         }))
       };
     } catch {
-      return this.fallbackAnalysis('');
+      // 解析失败必须退回原查询：传空串会让下游检索空字符串，静默零结果
+      return this.fallbackAnalysis(originalQuery);
     }
   }
 

@@ -102,8 +102,10 @@ export class BM25Retriever {
    * 添加文档
    */
   addDocument(id: string, content: string): void {
-    // 如果文档已存在，先删除（更新场景）
+    // 如果文档已存在，先真正移除旧文档和它的插入顺序记录。
+    // 只 splice 不 delete 的话，下面的容量淘汰会把另一条无关文档挤掉。
     if (this.documents.has(id)) {
+      this.documents.delete(id);
       const existingIdx = this.insertionOrder.indexOf(id);
       if (existingIdx !== -1) {
         this.insertionOrder.splice(existingIdx, 1);
@@ -148,6 +150,9 @@ export class BM25Retriever {
   removeDocument(id: string): boolean {
     const deleted = this.documents.delete(id);
     if (deleted) {
+      // 插入顺序也要同步移除，否则淘汰时会 shift 到已删除的 id，误删活文档
+      const idx = this.insertionOrder.indexOf(id);
+      if (idx !== -1) this.insertionOrder.splice(idx, 1);
       this.dirty = true;
     }
     return deleted;
@@ -198,21 +203,17 @@ export class BM25Retriever {
    * 重建倒排索引（dirty时调用，重置后重置dirty标记）
    */
   private rebuildInvertedIndex(): void {
-    // 清空缓存
+    // 一次遍历统计 df（O(总 token 数)）。以前每个词都再扫一遍全部文档，O(词数×文档数)。
     this.idfCache.clear();
-    // 重新计算所有词的 IDF
+    const docCounts = new Map<string, number>();
     for (const doc of this.documents.values()) {
       for (const token of doc.tokenFreq.keys()) {
-        if (!this.idfCache.has(token)) {
-          let docCount = 0;
-          for (const d of this.documents.values()) {
-            if (d.tokenFreq.has(token)) docCount++;
-          }
-          const N = this.documents.size;
-          const idf = Math.log((N - docCount + 0.5) / (docCount + 0.5) + 1);
-          this.idfCache.set(token, idf);
-        }
+        docCounts.set(token, (docCounts.get(token) ?? 0) + 1);
       }
+    }
+    const N = this.documents.size;
+    for (const [token, docCount] of docCounts) {
+      this.idfCache.set(token, Math.log((N - docCount + 0.5) / (docCount + 0.5) + 1));
     }
   }
 
@@ -249,13 +250,14 @@ export class BM25Retriever {
    */
   private getAverageDocLength(): number {
     if (this.documents.size === 0) return 1;
-    
+
     let total = 0;
     for (const doc of this.documents.values()) {
       total += doc.length;
     }
-    
-    return total / this.documents.size;
+
+    // 全为空 token 的文档集 total=0：不兜底会让长度归一化变成 0/0=NaN，分数全 NaN，静默返回空结果
+    return total / this.documents.size || 1;
   }
 
   /**
@@ -326,6 +328,7 @@ export class BM25Retriever {
    */
   clear(): void {
     this.documents.clear();
+    this.insertionOrder = [];
     this.idfCache.clear();
     this.dirty = false;
   }

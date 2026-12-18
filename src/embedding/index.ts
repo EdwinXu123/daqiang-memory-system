@@ -44,7 +44,9 @@ export class EmbeddingService {
     const response = await fetch(`${this.options.baseURL}/embeddings`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer dummy" },
-      body: JSON.stringify({ model: this.options.model, input: text })
+      body: JSON.stringify({ model: this.options.model, input: text }),
+      // 没有超时的话，服务卡住时请求永不返回，整个检索/做梦无限挂起，接不住的只有永不 settle 的 Promise
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!response.ok) {
@@ -55,6 +57,14 @@ export class EmbeddingService {
     const embedding = data?.data?.[0]?.embedding;
     if (!embedding || !Array.isArray(embedding)) {
       throw new Error(`Embedding API error: unexpected response format`);
+    }
+    // 维度与数值校验：服务端换了模型（如 768 维）时直接报错，
+    // 不然混合维度的向量会静默入库，之后检索要么全 0 要么抛错，表现成「怎么都搜不到」
+    if (embedding.length !== this.options.dimensions) {
+      throw new Error(`Embedding API error: dimension mismatch (got ${embedding.length}, expected ${this.options.dimensions})`);
+    }
+    if (!embedding.every((v) => Number.isFinite(v))) {
+      throw new Error(`Embedding API error: non-finite values in embedding`);
     }
 
     // 真正的 LRU 淘汰：Map 按插入顺序排列，删除最旧的（头部）
@@ -79,7 +89,8 @@ export class EmbeddingService {
     for (let i = 0; i < texts.length; i += batchSize) {
       const batch = texts.slice(i, i + batchSize);
       // 每批内串行处理，每条之间间隔 delayMs（避免 Ollama 429/500）
-      for (const text of batch) {
+      for (let j = 0; j < batch.length; j++) {
+        const text = batch[j];
         try {
           const embedding = await this.embed(text);
           results.push(embedding);
@@ -94,7 +105,8 @@ export class EmbeddingService {
             results.push(null);
           }
         }
-        if (batch.indexOf(text) < batch.length - 1) {
+        // 按索引判断末条：同批有重复文本时 indexOf 永远返回第一个下标，延迟会错位
+        if (j < batch.length - 1) {
           await this.delay(delayMs);
         }
       }

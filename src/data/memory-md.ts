@@ -18,7 +18,7 @@
  * - 临时缓存
  */
 
-import { readFileSync, writeFileSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, renameSync } from "fs";
 import { join, dirname } from "path";
 import { MemoryStore } from "./memory-store";
 import type { ArchiveStore } from "./archive";
@@ -302,9 +302,25 @@ export class MemoryMDStore {
    */
   save(): void {
     const markdown = this.toMarkdown();
-    writeFileSync(this.config.filePath, markdown, "utf-8");
+    // 原子写：先写临时文件再 rename。直接覆盖时中途崩溃/磁盘满会留下被截断的 L1 文件。
+    const tmpPath = `${this.config.filePath}.tmp-${process.pid}`;
+    writeFileSync(tmpPath, markdown, "utf-8");
+    renameSync(tmpPath, this.config.filePath);
     this.dirty = false;
     console.log(`[MemoryMD] 已保存 ${this.cache.size} 条记忆到 ${this.config.filePath}`);
+  }
+
+  /**
+   * 立即落盘待写的修改（防抖定时器还没触发时用，例如 system.close()）
+   */
+  flush(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (this.dirty) {
+      this.save();
+    }
   }
 
   /**
@@ -375,7 +391,12 @@ export class MemoryMDStore {
       clearTimeout(this.saveTimer);
     }
     this.saveTimer = setTimeout(() => {
-      this.save();
+      // 定时器回调里的异常没人接：磁盘满/没权限会让整个进程退出（gateway 一起死）
+      try {
+        this.save();
+      } catch (e: any) {
+        console.error(`[MemoryMD] 自动保存失败（保留脏标记，下次再试）: ${e?.message ?? e}`);
+      }
       this.saveTimer = null;
     }, this.SAVE_DEBOUNCE_MS);
   }

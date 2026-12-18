@@ -921,6 +921,13 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
       // 停止定时调度器
       await this.cronScheduler.stop();
 
+      // 把 L1 防抖定时器里还没落盘的修改立即写下去
+      try {
+        this.memoryMD.flush();
+      } catch (e: any) {
+        console.error("[MemorySystem] L1 flush failed:", e?.message ?? e);
+      }
+
       // 关闭 DreamLoop（包括事件日志器）
       this.dreamLoop.close();
 

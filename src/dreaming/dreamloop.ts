@@ -171,6 +171,11 @@ export class DreamLoop {
     // 本轮试过的 id 记下来，避免同一批无限循环；跨轮仍会重试。
     const attemptedIds = new Set<string>();
 
+    // 游标只单调前进，而碎片的时间戳不一定递增（历史会话回填、外部调用方自定义 timestamp）。
+    // 在游标之后才写入、但时间戳更旧的碎片会被 `timestamp >= cursor` 永久跳过。
+    // 所以本轮开头先用「<= 游标」反向扫一遍补齐，扫空后再转入正常的前向分页。
+    let catchUpMode = lastProcessedTimestamp > 0;
+
     // ---- 硬性保护：防止 LanceDB 持续故障时进程永久挂死并占着锁 ----
     // 历史上出过：进程挂一夜、锁不释放、后续几天的做梦全被静默拒绝
     const MAX_CONSECUTIVE_FAILURES = Math.max(1, parseInt(process.env.DREAM_MAX_CONSECUTIVE_FAILURES || "5", 10));
@@ -198,7 +203,7 @@ export class DreamLoop {
           BATCH_SIZE,
           lastProcessedTimestamp || undefined,  // 用时间游标跳过已处理碎片，undefined 时从头开始
           true,
-          "after"
+          catchUpMode ? "before" : "after"     // 开头先反向补齐「迟到但更旧」的碎片
         );
         // LanceDB limit 偶发失效的二次兜底
         if (fragments.length > BATCH_SIZE) {
@@ -208,6 +213,11 @@ export class DreamLoop {
         // 游标 >= 带来的重复：本轮已试过的碎片不再重试
         fragments = fragments.filter(f => !attemptedIds.has(f.id));
         if (fragments.length === 0) {
+          if (catchUpMode) {
+            // 更旧的那段已扫空（或都已试过），转入正常的前向分页
+            catchUpMode = false;
+            continue;
+          }
           console.log(`[DreamLoop] 游标处只剩本轮已处理过的碎片，结束本轮`);
           break;
         }
@@ -216,17 +226,23 @@ export class DreamLoop {
 
         // prompt 长度保护：summarize 模板约 600 chars + 每条碎片约 200 chars
         // Qwen3.5-4B context window ≈ 32K tokens ≈ ~128K chars
-        // 安全上限取 50K chars（留足余量），超限则截断单条碎片内容而非整批丢弃
+        // 安全上限取 50K chars（留足余量）。
+        // 超限时只处理「能放下的前缀」，其余留到下一批：绝不能截断内容后再 markDreamed，
+        // 那会把碎片尾部永久丢掉、还以为处理过了。
         const MAX_PROMPT_CHARS = 50000;
         const estimatedPromptChars = 600 + fragments.reduce((sum, f) => sum + f.content.length, 0);
         if (estimatedPromptChars > MAX_PROMPT_CHARS) {
-          const avgPerFragment = Math.ceil(MAX_PROMPT_CHARS / BATCH_SIZE) - 600 / BATCH_SIZE;
-          const maxContentLen = Math.floor(Math.min(avgPerFragment, 800));
-          fragments = fragments.map(f => ({
-            ...f,
-            content: f.content.length > maxContentLen ? f.content.substring(0, maxContentLen) + '…' : f.content
-          }));
-          console.log(`[DreamLoop] 检测到 prompt 过长（估计 ${estimatedPromptChars} chars），已截断单条碎片至 ${maxContentLen} chars`);
+          let budget = MAX_PROMPT_CHARS - 600;
+          const fitting: typeof fragments = [];
+          for (const f of fragments) {
+            if (fitting.length > 0 && f.content.length > budget) break;
+            fitting.push(f);
+            budget -= f.content.length;
+          }
+          console.log(
+            `[DreamLoop] prompt 过长（估计 ${estimatedPromptChars} chars），本批只处理前 ${fitting.length}/${fragments.length} 条，其余留待下一批（不截断内容）`
+          );
+          fragments = fitting;
         }
       } catch (e: any) {
         consecutiveFailures++;
@@ -265,10 +281,18 @@ export class DreamLoop {
         if (consolidated.length === 0) {
           console.warn(`[DreamLoop] 第 ${batchCount} 批 ${fragments.length} 条碎片产出 0 条记忆（重试后仍为空），保留待重试并推进 cursor`);
           this.eventLogger.zeroOutput(batchCount, fragments.length, `zero memories after retries, keep undreamed for retry`);
+          // 记一次失败（指数冷却 1/2/4/8 天，达到上限才永久作废）：既保证以后会重试，
+          // 又不会让同一批每轮都排在最前面、把后面的碎片饿死。
+          try {
+            await this.fragmentStore.markFailed(fragments.map(f => f.id));
+          } catch (markErr: any) {
+            console.warn(`[DreamLoop] markFailed 失败（下一轮仍会重试同一批）: ${markErr.message}`);
+          }
           this.eventLogger.batchEnd(batchCount, 0, fragments.length);
           totalProcessed += fragments.length;
           if (lastFragment) {
-            lastProcessedTimestamp = lastFragment.timestamp;
+            // 补齐模式下这批可能比游标更旧：游标只能前进，不能回退
+            lastProcessedTimestamp = Math.max(lastProcessedTimestamp, lastFragment.timestamp);
             this.checkpointStore.save({
               lastProcessedTimestamp,
               lastProcessedId: lastFragment.id,
@@ -319,14 +343,16 @@ export class DreamLoop {
 
         // 新旧时效检查（valid_at / invalid_at）：新事实取代旧说法时，把旧的标失效而不是两条并存。
         // 只标不删：检索默认不再召回，留 7 天供溯源后由 Step 2.85 归档到 L3。
+        // 注意：这里只收集，真正的 markInvalid 放到本批新记忆写完并落库之后执行。
+        // 先标失效再写新记忆，一旦新记忆被查重跳过或写入失败，这条事实就新旧都不在有效集合里。
         const supersededIds = new Set<string>();
+        const supersededToInvalidate: Array<{ id: string; reason: string }> = [];
         if (toKeep.length > 0 && memories.length > 0) {
           try {
             const superseded = await this.dreamingService.resolveSuperseded(toKeep, memories);
             for (const s of superseded) {
-              await this.memoryStore.markInvalid(s.id);
               supersededIds.add(s.id);
-              console.log(`[DreamLoop] 旧记忆已失效: ${s.id}（${s.reason}）`);
+              supersededToInvalidate.push({ id: s.id, reason: s.reason });
             }
           } catch (e: any) {
             console.warn(`[DreamLoop] 新旧时效检查失败（不影响本轮做梦）: ${e.message}`);
@@ -377,6 +403,12 @@ export class DreamLoop {
         }
         this.eventLogger.l2Add(batchCount, addedThisBatch, skippedExisting + skippedInternal);
 
+        // 新记忆已写完（或被查重跳过，事实仍在库里），现在才让被取代的旧说法失效。
+        for (const s of supersededToInvalidate) {
+          await this.memoryStore.markInvalid(s.id);
+          console.log(`[DreamLoop] 旧记忆已失效: ${s.id}（${s.reason}）`);
+        }
+
         totalProcessed += fragments.length;
 
         // 先 markDreamed（幂等操作），成功后再保存 checkpoint
@@ -392,8 +424,8 @@ export class DreamLoop {
           throw e;
         }
 
-        // markDreamed 成功后才更新 checkpoint
-        lastProcessedTimestamp = lastFragment.timestamp;
+        // markDreamed 成功后才更新 checkpoint（同样只前进不回退）
+        lastProcessedTimestamp = Math.max(lastProcessedTimestamp, lastFragment.timestamp);
         this.checkpointStore.save({
           lastProcessedTimestamp,
           lastProcessedId: lastFragment.id,
@@ -411,7 +443,14 @@ export class DreamLoop {
         // 处理失败：不推进 cursor、不保存 checkpoint，直接结束本轮。
         // 旧行为是推进 cursor 后继续：一旦本轮早停，checkpoint 保留，本批未处理的碎片就会被
         // `timestamp > cursor` 永久跳过。现在下一轮从上一个成功位置重试。
+        // 同时必须 markFailed：否则这批发永远处于「立即可取」，指数冷却和重试上限形同虚设，
+        // 一个毒批次会让管线每天都卡在同一处、后面的碎片全部饿死。
         console.error(`[DreamLoop] 本批处理失败 (${fragments.length} 碎片)，结束本轮，下次从上一成功位置重试: ${error.message}`);
+        try {
+          await this.fragmentStore.markFailed(fragments.map(f => f.id));
+        } catch (markErr: any) {
+          console.error(`[DreamLoop] markFailed 也失败（下一轮仍会重试同一批）: ${markErr.message}`);
+        }
         this.eventLogger.batchEnd(batchCount, 0, 0);
         abortedEarly = true;
         break;

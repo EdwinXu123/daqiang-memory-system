@@ -81,7 +81,12 @@ export async function runMonthlyOptimize(
     try {
       const tbl = await db.openTable(name);
       rowsBefore = await tbl.countRows();
-      await tbl.optimize({ cleanupOlderThan: new Date(), deleteUnverified: true });
+      // 维护在 gateway 在线时也会跑（做梦是 gateway spawn 的子进程），所以绝不能
+      // 用 cleanupOlderThan: new Date() + deleteUnverified：那会删掉「最新清单未引用」的文件，
+      // 包括其他进程正在写、尚未提交的数据和 gateway 缓存表句柄依赖的旧版本。
+      // 保留 7 天窗口（LanceDB 自己的默认值就是为并发读者留的），且不删未验证文件。
+      const cleanupOlderThan = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      await tbl.optimize({ cleanupOlderThan, deleteUnverified: false });
       const rowsAfter = await tbl.countRows();
       const ok = rowsBefore === rowsAfter;
       tables.push({ name, rowsBefore, rowsAfter, ok });

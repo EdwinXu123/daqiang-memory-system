@@ -124,9 +124,12 @@ const FACET_EXTRACTION_RULES: Array<{
   },
   {
     type: "skill",
-    pattern: /\bworks with|uses? ([^\.,\n]+)/gi,
+    // 分组必须包住整个 alternation：写 /\bworks with|uses? (...)/ 时只有 uses? 分支有捕获组，
+    // 命中 "works with" 时 m[1] 是 undefined，extractValue 里 .trim() 直接抛 TypeError，
+    // 进而让整批画像提取失败。
+    pattern: /\b(?:works with|uses?) ([^\.,\n]+)/gi,
     keyPrefix: "tech-stack",
-    extractValue: (m) => m[1].trim(),
+    extractValue: (m) => (m[1] ?? "").trim(),
   },
 ];
 
@@ -215,6 +218,12 @@ export class ProfileStore {
         const newValue = newConfidence > existing.confidence ? options.value : existing.value;
         const newConf = Math.max(newConfidence, existing.confidence);
 
+        // 状态机：新 facet 写入时是 provisional，读取端却只认 active。
+        // 没有这一步，画像功能整体静默失效（写进去的全是黑洞）。
+        // 稳定性到阈值就晋升；曾被 prune 成 dropped 的，来了新证据就复活成 provisional。
+        const nextState =
+          newStability >= 0.3 ? "active" : existing.state === "dropped" ? "provisional" : existing.state;
+
         await (table as any).update({
           where: `facet_type = '${safeType}' AND key = '${safeKey}'`,
           values: {
@@ -222,6 +231,7 @@ export class ProfileStore {
             confidence: newConf,
             evidence_count: newEvidence,
             stability: parseFloat(newStability.toFixed(4)),
+            state: nextState,
             last_seen_at: now,
           },
         });
@@ -263,7 +273,7 @@ export class ProfileStore {
    */
   async getByType(facetType: FacetType): Promise<ProfileFacet[]> {
     const table = await this.db.openTable("profiles");
-    const results = await table.query().where(`facet_type = '${escapeString(facetType)}' AND state = 'active'`).toArray();
+    const results = await table.query().where(`facet_type = '${escapeString(facetType)}' AND state = 'active' AND user_state != 'forgotten'`).toArray();
     return this._parseFacets(results).sort((a, b) => b.stability - a.stability);
   }
 
@@ -315,8 +325,9 @@ export class ProfileStore {
     const table = await this.db.openTable("profiles");
 
     // 找出低稳定性的 provisional/candidate facets
+    // pinned 是用户明确钉住的，永远不参与自动清理
     const lowRows = await table.query()
-      .where(`stability < ${threshold} AND state IN ('provisional', 'candidate')`)
+      .where(`stability < ${threshold} AND state IN ('provisional', 'candidate') AND user_state != 'pinned'`)
       .toArray();
 
     const idsToRemove = lowRows.map((r: any) => r.id);

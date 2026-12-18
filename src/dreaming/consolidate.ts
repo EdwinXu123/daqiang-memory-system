@@ -139,8 +139,12 @@ export class DreamingService {
     for (const mem of memories) {
       let isDuplicate = false;
       for (const kept of toKeep) {
+        // 内容完全相同直接判重（以前这个条件要求 content 不相等，完全相同的两条反而都保留）
+        if (kept.content === mem.content) {
+          isDuplicate = true;
+          break;
+        }
         if (
-          kept.content !== mem.content &&
           mem.embedding &&
           kept.embedding &&
           mem.embedding.length > 0 &&
@@ -226,12 +230,13 @@ export class DreamingService {
         tags: e.tags || [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        sourceFragments: (
+        sourceFragments:
           e.sourceIds && e.sourceIds.length > 0
             ? e.sourceIds
             // 模型没给来源时，退化成「本批全部碎片」而不是随便取前 10 个
-            : fragments.map(f => f.id)
-        ).slice(0, 10)
+            : fragments.map(f => f.id),
+        // 注意：这里绝不能截断。sourceFragments 决定碎片 180 天后的 TTL 豁免，
+        // 截掉的那些来源碎片会被当「从未被引用」过期、最终物理删除，溯源不可恢复。
       });
     }
 
@@ -263,6 +268,8 @@ export class DreamingService {
       // 对所有输入记忆做 cosine 相似度匹配
       let bestIdx = -1;
       let bestSim = 0;
+      // 同一条目要对每个输入算相似度：embedding 只算一次，别在循环里重复请求
+      let entryEmb: number[] | null = null;
       for (let i = 0; i < ensuredMemories.length; i++) {
         if (used.has(i)) continue;
         const inputContent = ensuredMemories[i].content;
@@ -279,8 +286,8 @@ export class DreamingService {
           const inputEmb = ensuredMemories[i].embedding;
           if (inputEmb && inputEmb.some(v => v !== 0)) {
             try {
-              const eEmb = await this.embeddingService.embed(e.content);
-              const sim = cosineSimilarity(eEmb, inputEmb);
+              if (!entryEmb) entryEmb = await this.embeddingService.embed(e.content);
+              const sim = cosineSimilarity(entryEmb, inputEmb);
               if (sim > bestSim) {
                 bestSim = sim;
                 bestIdx = i;
@@ -447,7 +454,10 @@ export class DreamingService {
             if (!toRemove.has(keepIdx)) {
               memories[keepIdx] = {
                 ...memories[keepIdx],
-                content: `${memories[keepIdx].content}\n（冲突说明：${memories[oldIdx].content !== memories[keepIdx].content ? `旧条目含不同信息：${memories[oldIdx].content}` : c.reason || ""}）`
+                content: `${memories[keepIdx].content}\n（冲突说明：${memories[oldIdx].content !== memories[keepIdx].content ? `旧条目含不同信息：${memories[oldIdx].content}` : c.reason || ""}）`,
+                // 内容变了，旧向量作废：留空数组让 ensureEmbeddings 重算
+                // （否则按新内容搜不到、旧向量又会命中错误内容）
+                embedding: [],
               };
             }
             break;

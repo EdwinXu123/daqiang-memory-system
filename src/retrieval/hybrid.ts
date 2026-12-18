@@ -114,13 +114,16 @@ export class HybridRetrieval {
     // Step 2: 用改写后的 query 做 embedding（更精确的向量）
     // embedding 服务抖动不该让整次检索失败：失败则退化为纯关键词检索
     let queryEmbedding: number[];
+    let hasQueryEmbedding = true;
     try {
       queryEmbedding = await this.embeddingService.embed(rewritten.rewritten);
     } catch (error) {
       console.warn(`[HybridRetrieval] embedding 失败，退化为纯关键词检索: ${(error as Error).message}`);
       queryEmbedding = new Array(1024).fill(0);
+      hasQueryEmbedding = false;
     }
-    this.lastQueryEmbedding = queryEmbedding;
+    // 零向量不是有效查询向量：不能交给下游 MMR/重排（对零向量 cosine 恒为 0，排序会退化成纯多样性）
+    this.lastQueryEmbedding = hasQueryEmbedding ? queryEmbedding : [];
 
     const mainResults = await this.searchMainLayers(rewritten.rewritten, queryEmbedding, opts);
 
@@ -207,7 +210,7 @@ export class HybridRetrieval {
       const results = hasVector
         ? await this.fragmentStore.searchHybrid(queryEmbedding, query, limit)
         : await this.fragmentStore.searchByKeywords(
-            query.split(/\s+/).filter((k: string) => k.length > 1),
+            query.split(/[\s|]+/).filter((k: string) => k.length > 1),
             limit
           );
 
@@ -483,7 +486,10 @@ export class HybridRetrieval {
           tags: section.tags || [],
           createdAt: section.createdAt,
           updatedAt: section.updatedAt,
-          sourceFragments: []
+          sourceFragments: [],
+          // 必须带层标记：下游靠 layer === 1 区分 L1 段落和碎片 id
+          // （否则 MEMORY.md 的段落 id 会被当成碎片 id 写进召回信号表）
+          layer: 1,
         };
         return memory;
       })
@@ -609,7 +615,7 @@ export class HybridRetrieval {
    * 相似度恒为 1，MMR 的多样性完全失效，还会把低分碎片抬到前排。
    */
   private boostL4Results(results: Memory[], query: string, queryEmbedding: number[]): Memory[] {
-    const keywords = query.toLowerCase().split(/\s+/).filter(k => k.length > 1);
+    const keywords = query.toLowerCase().split(/[\s|]+/).filter(k => k.length > 1);
     if (keywords.length === 0) {
       return results;
     }
