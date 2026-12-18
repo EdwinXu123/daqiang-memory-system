@@ -1,5 +1,26 @@
 import { CronScheduler, getNextRunTime, parseCron, PRESET_SCHEDULES } from "../../src/cron/scheduler";
 
+describe("getNextRunTime 时区", () => {
+  it("cron 按配置时区的墙上时间解释，不跟宿主机时区走", () => {
+    const from = new Date("2026-01-10T00:00:00Z"); // 上海 08:00 / 纽约前一天 19:00
+
+    // 上海：当天 9:00 = 01:00Z
+    expect(getNextRunTime("0 9 * * *", from, "Asia/Shanghai")).toBe(Date.parse("2026-01-10T01:00:00Z"));
+    // 纽约：EST(UTC-5) 下 9:00 = 14:00Z
+    expect(getNextRunTime("0 9 * * *", from, "America/New_York")).toBe(Date.parse("2026-01-10T14:00:00Z"));
+  });
+
+  it("夏令时切换后偏移正确（纽约 3 月转 EDT）", () => {
+    const from = new Date("2026-03-09T00:00:00Z"); // 纽约已是 EDT(UTC-4)
+    expect(getNextRunTime("0 9 * * *", from, "America/New_York")).toBe(Date.parse("2026-03-09T13:00:00Z"));
+  });
+
+  it("不传时区时默认上海", () => {
+    const from = new Date("2026-01-10T00:00:00Z");
+    expect(getNextRunTime("0 9 * * *", from)).toBe(getNextRunTime("0 9 * * *", from, "Asia/Shanghai"));
+  });
+});
+
 describe("cron scheduler", () => {
   it("getNextRunTime 不应返回当前分钟，必须是未来时间", () => {
     const from = new Date("2026-01-01T03:00:30");

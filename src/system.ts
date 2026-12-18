@@ -763,7 +763,7 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
       return {
         fragmentCount: await this.fragments.count(),
         memoryCount,
-        memoryLines: memoryCount * 3, // 近似估算（实际行数差异不大）
+        memoryLines: this.memoryMD.toMarkdown().split("\n").length, // 真实行数：约等于条数×3 的估算会让行数上限判断失真
         archiveCount,
         shouldDream: await this.dreamLoop.shouldTrigger(),
         danglingSourceRefs

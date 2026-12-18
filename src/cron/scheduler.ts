@@ -108,27 +108,80 @@ function parseCronField(field: string, min: number, max: number): number[] {
 }
 
 /**
- * 计算下次执行时间
+ * 取某个时刻在指定时区的「墙上时间」各字段
  */
-export function getNextRunTime(cron: string, fromDate?: Date): number {
+function getZonedParts(ts: number, timezone: string): {
+  year: number; month: number; day: number; hour: number; minute: number; second: number; weekday: number;
+} {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+    hour12: false, weekday: "short",
+  });
+  const parts: Record<string, string> = {};
+  for (const p of fmt.formatToParts(new Date(ts))) {
+    if (p.type !== "literal") parts[p.type] = p.value;
+  }
+  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return {
+    year: Number(parts.year),
+    month: Number(parts.month),
+    day: Number(parts.day),
+    hour: Number(parts.hour) % 24, // 某些 ICU 把午夜给成 24
+    minute: Number(parts.minute),
+    second: Number(parts.second),
+    weekday: Math.max(0, weekdays.indexOf(parts.weekday)),
+  };
+}
+
+/** 某时刻在指定时区相对 UTC 的偏移（毫秒） */
+function tzOffsetMs(ts: number, timezone: string): number {
+  const p = getZonedParts(ts, timezone);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - ts;
+}
+
+/**
+ * 把「某时区里的墙上时间」换算成真实时间戳。
+ * 先按 UTC 猜一次，再用两次偏移校正（覆盖夏令时切换那一小时）。
+ */
+function zonedWallTimeToEpoch(y: number, mo: number, d: number, h: number, mi: number, timezone: string): number {
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  let ts = guess - tzOffsetMs(guess, timezone);
+  ts = guess - tzOffsetMs(ts, timezone);
+  return ts;
+}
+
+/**
+ * 计算下次执行时间
+ *
+ * @param timezone IANA 时区名（默认 Asia/Shanghai）。cron 表达式按这个时区的墙上时间解释，
+ *                 不再跟着宿主机的本地时区跑（VPS 在东京就是 UTC+9，会差一小时）。
+ */
+export function getNextRunTime(cron: string, fromDate?: Date, timezone: string = "Asia/Shanghai"): number {
   const schedule = parseCron(cron);
   const now = fromDate || new Date();
   const from = now.getTime();
 
+  const start = getZonedParts(from, timezone);
+  // 只在「日历」上推进，用 UTC 表示目标时区的日期，避免宿主时区干扰
+  const startDayUtc = Date.UTC(start.year, start.month - 1, start.day);
+
   // 按天推进再在当天内找时分：原来的「逐分钟搜 24 小时」对周/月表达式一定搜不到，
   // 会退回 now+24h，导致每周任务变成每天触发。
   for (let dayOffset = 0; dayOffset <= 366; dayOffset++) {
-    const day = new Date(now);
-    day.setHours(0, 0, 0, 0);
-    day.setDate(day.getDate() + dayOffset);
+    const day = new Date(startDayUtc + dayOffset * 86400000);
+    const y = day.getUTCFullYear();
+    const mo = day.getUTCMonth() + 1;
+    const d = day.getUTCDate();
+    const wd = day.getUTCDay();
 
-    if (!schedule.month.includes(day.getMonth() + 1)) continue;
+    if (!schedule.month.includes(mo)) continue;
     // 日与星期：标准 cron 是「两者都受限时取 OR」，这里原来用 AND
     const cronParts = cron.trim().split(/\s+/);
     const dayRestricted = cronParts[2] !== undefined && cronParts[2] !== "*";
     const weekdayRestricted = cronParts[4] !== undefined && cronParts[4] !== "*";
-    const dayHit = schedule.day.includes(day.getDate());
-    const wd = day.getDay();
+    const dayHit = schedule.day.includes(d);
     // 星期字段允许 7 表示周日，而 getDay() 只返回 0-6
     const weekdayHit = schedule.weekday.includes(wd) || (wd === 0 && schedule.weekday.includes(7));
     if (dayRestricted && weekdayRestricted) {
@@ -140,10 +193,9 @@ export function getNextRunTime(cron: string, fromDate?: Date): number {
 
     for (const h of schedule.hour) {
       for (const m of schedule.minute) {
-        const candidate = new Date(day);
-        candidate.setHours(h, m, 0, 0);
-        if (candidate.getTime() > from) {
-          return candidate.getTime();
+        const ts = zonedWallTimeToEpoch(y, mo, d, h, m, timezone);
+        if (ts > from) {
+          return ts;
         }
       }
     }
@@ -292,7 +344,7 @@ export class CronScheduler {
     }
 
     const schedule = job.config.schedule || DEFAULT_CONFIG.schedule;
-    const nextRun = getNextRunTime(schedule);
+    const nextRun = getNextRunTime(schedule, undefined, job.config.timezone || DEFAULT_CONFIG.timezone);
     job.nextRun = nextRun;
 
     const delay = nextRun - Date.now();
