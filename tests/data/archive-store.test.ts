@@ -54,8 +54,14 @@ describe("ArchiveStore - Integration", () => {
     await t.archive.add(opts());
     const first = await t.archive.getAll();
     expect(first).toHaveLength(1);
-    // 第二次直接命中缓存（同一对象引用）
-    expect(await t.archive.getAll()).toBe(first);
+    // 第二次命中缓存：内容一样，但返回的是副本（调用方排序/截断不会污染缓存）
+    expect(await t.archive.getAll()).toEqual(first);
+    expect(await t.archive.getAll()).not.toBe(first);
+
+    // 改副本不影响缓存
+    const copy = await t.archive.getAll();
+    copy.length = 0;
+    expect(await t.archive.getAll()).toHaveLength(1);
 
     await t.archive.add(opts(undefined, "新的"));
     const after = await t.archive.getAll();

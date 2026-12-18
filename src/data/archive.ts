@@ -132,13 +132,14 @@ export class ArchiveStore {
   async getAll(): Promise<ArchivedMemory[]> {
     const now = Date.now();
     if (this.cache && (now - this.cache.timestamp) < this.CACHE_TTL_MS) {
-      return this.cache.archives;
+      // 返回副本：调用方常对结果排序/截断/删元素，直接给缓存数组会把它改脏
+      return [...this.cache.archives];
     }
     const table = await this.db.getArchiveTable();
     const results = await (table as any).query().where('true').toArray(); // 取消 10000 截断，避免 Layer3 检索与归档清理漏数据
     const archives = this.parseArchives(results);
     this.cache = { archives, timestamp: now };
-    return archives;
+    return [...archives];
   }
 
   /**

@@ -292,7 +292,9 @@ export class HybridRetrieval {
       layer2Ids.add(m.id);
       results.push({
         ...m,
-        vectorScore: 1 - (i / Math.max(1, filteredByType.length)),
+        // 真实余弦相似度，而不是按名次编的 1 - i/n：
+        // 名次分数和「有多像」无关，会让 MMR/阈值/跨层合并全按错误的分数算
+        vectorScore: this.cosineSimilarity(queryEmbedding, m.embedding ?? []),
         bm25Score: 0,
         layer: 2
       });

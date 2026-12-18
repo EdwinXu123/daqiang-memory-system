@@ -74,6 +74,9 @@ interface LanceFtsSearchOps {
 /** LanceDB Table 的类型桥接 */
 type LanceTable = LanceTableOps & Record<string, unknown>;
 
+// 向量维度不对只提示一次，避免每写一条碎片刷一行
+let warnedVectorDim = false;
+
 export class FragmentStore {
   private cache: { fragments: Fragment[]; timestamp: number } | null = null;
   private readonly CACHE_TTL_MS = 10000;
@@ -82,15 +85,31 @@ export class FragmentStore {
 
   private escapeString = escapeString;
 
+  /**
+   * 向量统一成 FixedSizeList(1024)：不足补零、超出截断。
+   * 维度不对说明 embedding 模型配置错了，必须吼一声，否则会悄悄存进一堆无效向量。
+   */
+  private normalizeVector(embedding?: number[]): Float32Array {
+    const VEC_DIM = 1024;
+    if (!embedding || embedding.length === 0) return new Float32Array(VEC_DIM);
+    if (embedding.length !== VEC_DIM && !warnedVectorDim) {
+      warnedVectorDim = true;
+      console.warn(
+        `[FragmentStore] embedding 维度 ${embedding.length} ≠ ${VEC_DIM}，已${embedding.length > VEC_DIM ? "截断" : "补零"}。检查 embedding 模型配置（只提示一次）`
+      );
+    }
+    const out = new Float32Array(VEC_DIM);
+    for (let i = 0; i < Math.min(embedding.length, VEC_DIM); i++) out[i] = embedding[i];
+    return out;
+  }
+
   private toTable(obj: unknown): LanceTable {
     return obj as LanceTable;
   }
 
   async add(options: AddFragmentOptions): Promise<string> {
     const id = options.id ?? crypto.randomUUID();
-    const embedding = options.embedding
-      ? new Float32Array([...options.embedding.slice(0, 1024), ...new Array(1024 - Math.min(options.embedding.length, 1024)).fill(0)])
-      : new Float32Array(1024);
+    const embedding = this.normalizeVector(options.embedding);
 
     const fragSchema = new Schema([
       new Field("id", new Utf8(), false),
@@ -135,11 +154,9 @@ export class FragmentStore {
     const entries = fragments.map(options => ({
       id: crypto.randomUUID(),
       content: safety.sanitizeContent(options.content).value,
-      // 与 add() 保持一致：不足 1024 补零、超出截断，并转 Float32Array
+      // 与 add() 保持一致：统一由 normalizeVector 补零/截断并转 Float32Array
       // （直接把 number[] 或长向量交给 FixedSizeList(1024) 会在 Arrow 写入时炸）
-      embedding: options.embedding && options.embedding.length > 0
-        ? new Float32Array([...options.embedding.slice(0, 1024), ...new Array(1024 - Math.min(options.embedding.length, 1024)).fill(0)])
-        : new Float32Array(1024),
+      embedding: this.normalizeVector(options.embedding),
       sessionId: options.sessionId,
       from: options.from,
       timestamp: BigInt(options.timestamp ?? Date.now()),
@@ -350,7 +367,10 @@ export class FragmentStore {
   async searchByKeywords(keywords: string[], limit: number = 10): Promise<Fragment[]> {
     if (keywords.length === 0) return [];
     const table = this.toTable(await this.db.getFragmentsTable());
-    const conditions = keywords.map(k => `content LIKE '%${k.replace(/'/g, "''")}%'`).join(' OR ');
+    // LIKE 通配符要转义：关键词里带 % 或 _ 时（如 "100%"、"snake_case"）会匹配到无关碎片
+    const escapeLike = (k: string) =>
+      k.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_").replace(/'/g, "''");
+    const conditions = keywords.map(k => `content LIKE '%${escapeLike(k)}%'`).join(' OR ');
     const MAX_FETCH = 500;
     const results = await table.query().where(conditions).limit(MAX_FETCH).toArray();
     const fragments = this.parseFragments(results);
