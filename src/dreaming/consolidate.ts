@@ -623,20 +623,25 @@ export class DreamingService {
     const parsed = this.parseJson<ParseResult>(text);
 
     if (parsed?.entries && Array.isArray(parsed.entries)) {
-      const entries = parsed.entries.map((e, i) => {
-        let inferredSourceIds: string[] = [];
-        if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
-          inferredSourceIds = e.sourceIds;
-        } else if (sourceIds.length === parsed.entries!.length) {
-          // 只有条数一一对应时按下标分配才说得通；条数不同时宁可为空，也不要张冠李戴
-          inferredSourceIds = [sourceIds[i]];
-        }
-        return {
-          content: e.content || "",
-          tags: e.tags || [],
-          sourceIds: inferredSourceIds
-        };
-      });
+      const entries = parsed.entries
+        .map((e, i) => {
+          // 数组里混进 null/非对象时（模型偶发输出）旧代码直接访问 e.sourceIds 抛 TypeError，
+          // 整批记忆因此丢失；这里跳过坏条目，其余照常解析。
+          if (!e || typeof e !== "object") return null;
+          let inferredSourceIds: string[] = [];
+          if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
+            inferredSourceIds = e.sourceIds;
+          } else if (sourceIds.length === parsed.entries!.length) {
+            // 只有条数一一对应时按下标分配才说得通；条数不同时宁可为空，也不要张冠李戴
+            inferredSourceIds = [sourceIds[i]];
+          }
+          return {
+            content: e.content || "",
+            tags: e.tags || [],
+            sourceIds: inferredSourceIds
+          };
+        })
+        .filter((e) => e !== null) as MemoryEntry[];
       return this.filterValidEntries(entries);
     }
 

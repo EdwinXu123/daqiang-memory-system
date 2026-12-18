@@ -194,10 +194,11 @@ export class ProfileStore {
   async upsert(options: UpsertFacetOptions): Promise<void> {
     const table = await this.db.openTable("profiles");
     const now = Date.now();
-    const key = `${options.facetType}/${escapeString(options.key)}`;
+    const key = `${options.facetType}/${options.key}`;
     const safeKey = escapeString(options.key);
     const safeType = escapeString(options.facetType);
-    const safeValue = escapeString(options.value);
+    // 库里存原文，只在拼查询时转义。以前写库转义一次、查询又转义一次，
+    // 含单引号的 key/value（如 o'brien）存进去就永远查不回来。
 
     try {
       // 检查是否已存在
@@ -211,7 +212,7 @@ export class ProfileStore {
 
         // 新 confidence 高于旧 confidence 时才更新 value
         const newConfidence = options.confidence ?? 0.7;
-        const newValue = newConfidence > existing.confidence ? safeValue : existing.value;
+        const newValue = newConfidence > existing.confidence ? options.value : existing.value;
         const newConf = Math.max(newConfidence, existing.confidence);
 
         await (table as any).update({
@@ -229,9 +230,9 @@ export class ProfileStore {
         // 插入新 facet
         await (table as any).add([{
           id: crypto.randomUUID(),
-          facet_type: safeType,
-          key: safeKey,
-          value: safeValue,
+          facet_type: options.facetType,
+          key: options.key,
+          value: options.value,
           confidence: options.confidence ?? 0.7,
           evidence_count: 1,
           stability: 0.1,
@@ -404,7 +405,7 @@ export class ProfileStore {
 
         facets.push({
           facetType: rule.type,
-          key: `${rule.keyPrefix}/${escapeString(value.substring(0, 50))}`,
+          key: `${rule.keyPrefix}/${value.substring(0, 50)}`,
           value: value.substring(0, 200),
           confidence: 0.6, // 启发式提取，置信度中等
         });

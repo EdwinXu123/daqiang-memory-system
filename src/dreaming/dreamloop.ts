@@ -164,6 +164,7 @@ export class DreamLoop {
 
     let totalAdded = 0;
     let totalDemoted = 0;
+    let totalPruned = 0;
     let totalDeleted = 0;
     const BATCH_SIZE = this.config.batchSize ?? 50;
     // 游标是 >=（避免同毫秒碎片被跳过），所以同一批可能被重复取到。
@@ -313,6 +314,8 @@ export class DreamLoop {
           this.config.maxMemoryLines,
           newMemoryIds
         );
+        // pruner 只返回留下哪些；被筛掉的数量在这里算（本轮新记忆候选 - 留下的）
+        totalPruned += Math.max(0, newMemoryIds.size - toKeep.length);
 
         // 新旧时效检查（valid_at / invalid_at）：新事实取代旧说法时，把旧的标失效而不是两条并存。
         // 只标不删：检索默认不再召回，留 7 天供溯源后由 Step 2.85 归档到 L3。
@@ -426,7 +429,7 @@ export class DreamLoop {
       console.log('[DreamLoop] 本轮提前终止：跳过事件提取与过期清理，checkpoint 已保留');
       return {
         triggered: true,
-        pruned: totalDeleted,
+        pruned: totalPruned,
         demoted: totalDemoted,
         added: totalAdded,
         deleted: totalDeleted,
@@ -637,6 +640,7 @@ export class DreamLoop {
     try {
       const deletedCount = await this.fragmentStore.deleteExpiredFragments(DELETE_EXPIRED_AGE_DAYS);
       if (deletedCount > 0) {
+        totalDeleted += deletedCount;
         console.log(`[DreamLoop] 物理删除 ${deletedCount} 条过期碎片`);
       }
     } catch (e: any) {
@@ -649,7 +653,7 @@ export class DreamLoop {
 
     return {
       triggered: true,
-      pruned: totalDeleted,
+      pruned: totalPruned,
       demoted: totalDemoted,
       added: totalAdded,
       deleted: totalDeleted,

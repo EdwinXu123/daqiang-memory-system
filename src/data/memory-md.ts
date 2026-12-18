@@ -24,6 +24,20 @@ import { MemoryStore } from "./memory-store";
 import type { ArchiveStore } from "./archive";
 import type { Memory } from "./memory";
 
+/**
+ * 把内容行拼成正文，并去掉尾部的 Markdown 分隔线（---）。
+ * toMarkdown 在每条记忆之间写 `---`，解析时它会落进上一条正文，
+ * save→load 往返后正文尾部就多一条分隔线。
+ */
+function stripTrailingSeparator(lines: string[]): string {
+  const trimmed = [...lines];
+  while (trimmed.length > 0 && trimmed[trimmed.length - 1].trim() === "---") {
+    trimmed.pop();
+  }
+  return trimmed.join("\n").trim();
+}
+
+
 export interface HotMemory {
   id: string;
   content: string;
@@ -228,7 +242,7 @@ export class MemoryMDStore {
       if (memoryMatch) {
         // 保存上一个记忆
         if (currentMemory && currentMemory.id) {
-          currentMemory.content = contentLines.join("\n").trim();
+          currentMemory.content = stripTrailingSeparator(contentLines);
           this.cache.set(currentMemory.id, currentMemory as HotMemory);
         }
         
@@ -278,7 +292,7 @@ export class MemoryMDStore {
 
     // 保存最后一个记忆
     if (currentMemory && currentMemory.id) {
-      currentMemory.content = contentLines.join("\n").trim();
+      currentMemory.content = stripTrailingSeparator(contentLines);
       this.cache.set(currentMemory.id, currentMemory as HotMemory);
     }
   }

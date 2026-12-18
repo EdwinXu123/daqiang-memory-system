@@ -9,7 +9,7 @@
 
 import crypto from 'crypto';
 import type { LanceDBClient } from './lancedb';
-import { escapeString, parseEmbedding } from './db-utils';
+import { escapeString, parseEmbedding, parseTags } from './db-utils';
 
 export interface Resource {
   id: string;
@@ -110,7 +110,8 @@ export class ResourceStore {
   async getByType(resourceType: 'doc' | 'url' | 'code' | 'config'): Promise<Resource[]> {
     const table = await this.db.getResourceTable();
     const results = await (table as any).query()
-      .where(`resourceType = '${this.escapeString(resourceType)}'`)
+      // 列名大小写敏感，必须加反引号（双引号在这个方言里是字符串字面量）
+      .where(`\`resourceType\` = '${this.escapeString(resourceType)}'`)
       .toArray();
     return this.parseResources(results);
   }
@@ -139,10 +140,7 @@ export class ResourceStore {
   }
 
   private parseEmbedding = parseEmbedding;
-  
-  private parseTags = (tags: any) => {
-    if (!tags) return [];
-    if (Array.isArray(tags)) return tags;
-    try { return JSON.parse(tags); } catch { return []; }
-  };
+
+  /** LanceDB 返回的 tags 是 Arrow Vector 而不是普通数组，统一交给 db-utils 解析 */
+  private parseTags = parseTags;
 }

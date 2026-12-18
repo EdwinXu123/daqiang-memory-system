@@ -336,6 +336,10 @@ export class LanceDBClient {
         new Field("nextReviewAt", new Int64(), false),
         new Field("sourceFragments", new List(new Field("item", new Utf8(), true)), false),
       ]);
+      // 必须带显式 schema 建表。以前用 createTable(dummyData) 靠推断：
+      // embedding 被推断成 List<Float64>，向量检索直接报
+      // "No vector column found to match with the query vector dimension: 1024"。
+      // （createEmptyTable 在 apache-arrow 上报 collectDictionaries 崩溃，makeArrowTable 这条路可用）
       const dummyData = [
         {
           id: "00000000-0000-0000-0000-000000000000",
@@ -350,8 +354,7 @@ export class LanceDBClient {
           sourceFragments: ["x"],
         },
       ];
-      // 直接创建表，不使用 makeArrowTable + schema（LanceDB 5.0+ 不兼容）
-      const table = await this.conn!.createTable(tableName, dummyData);
+      const table = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema: archiveSchema }));
       // 必须删掉 dummy 行，否则它作为全零向量的幽灵记录永久留在 L3（会被检索/恢复当成真归档）
       await table.delete("id = '00000000-0000-0000-0000-000000000000'");
       this.tables.set(tableName, table);

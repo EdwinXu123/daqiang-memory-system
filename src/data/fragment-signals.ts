@@ -87,9 +87,11 @@ export class FragmentSignalStore {
     try {
       const table = await this.db.getSignalsTable();
       const safeId = this.escapeString(fragmentId);
-      const results = await (table as any).query().where(`fragmentId = '${safeId}'`).toArray();
+      // 列名大小写敏感，必须加反引号（这个 SQL 方言里双引号是字符串字面量，不是标识符）
+      const results = await (table as any).query().where(`\`fragmentId\` = '${safeId}'`).toArray();
       return results.length;
-    } catch {
+    } catch (error) {
+      console.warn(`[FragmentSignalStore] getRecallCount failed: ${(error as Error).message}`);
       return 0;
     }
   }
@@ -101,10 +103,11 @@ export class FragmentSignalStore {
     try {
       const table = await this.db.getSignalsTable();
       const safeId = this.escapeString(fragmentId);
-      const results = await (table as any).query().where(`fragmentId = '${safeId}'`).toArray();
+      const results = await (table as any).query().where(`\`fragmentId\` = '${safeId}'`).toArray();
       const uniqueQueries = new Set(results.map((r: any) => r.queryHash));
       return uniqueQueries.size;
-    } catch {
+    } catch (error) {
+      console.warn(`[FragmentSignalStore] getUniqueQueryCount failed: ${(error as Error).message}`);
       return 0;
     }
   }
@@ -116,9 +119,11 @@ export class FragmentSignalStore {
     try {
       const table = await this.db.getSignalsTable();
       const safeId = this.escapeString(fragmentId);
-      const results = await (table as any).query().where(`fragmentId = '${safeId}'`).toArray();
-      return results;
-    } catch {
+      const results = await (table as any).query().where(`\`fragmentId\` = '${safeId}'`).toArray();
+      // Int64 列读回来是 BigInt，统一转成 number，避免下游 Math.max / 比较时炸
+      return results.map((r: any) => ({ ...r, retrievedAt: Number(r.retrievedAt) }));
+    } catch (error) {
+      console.warn(`[FragmentSignalStore] getSignalsByFragment failed: ${(error as Error).message}`);
       return [];
     }
   }
@@ -139,7 +144,7 @@ export class FragmentSignalStore {
 
     const uniqueQueries = new Set(signals.map(s => s.queryHash)).size;
     const totalRelevance = signals.reduce((sum, s) => sum + s.relevanceScore, 0);
-    const lastRecalledAt = Math.max(...signals.map(s => s.retrievedAt));
+    const lastRecalledAt = Math.max(...signals.map(s => Number(s.retrievedAt)));
 
     return {
       recallCount: signals.length,
@@ -197,8 +202,9 @@ export class FragmentSignalStore {
         stats.recallCount++;
         stats.uniqueQueries.add(row.queryHash);
         stats.totalRelevance += row.relevanceScore;
-        if (row.retrievedAt > stats.lastRecalledAt) {
-          stats.lastRecalledAt = row.retrievedAt;
+        const retrievedAt = Number(row.retrievedAt);
+        if (retrievedAt > stats.lastRecalledAt) {
+          stats.lastRecalledAt = retrievedAt;
         }
       }
 

@@ -317,7 +317,8 @@ export class FragmentStore {
 
   async getBySessionId(sessionId: string): Promise<Fragment[]> {
     const table = this.toTable(await this.db.getFragmentsTable());
-    const results = await table.query().where(`sessionId = '${this.escapeString(sessionId)}'`).toArray();
+    // 列名大小写敏感，必须加反引号（双引号在这个方言里是字符串字面量）
+    const results = await table.query().where(`\`sessionId\` = '${this.escapeString(sessionId)}'`).toArray();
     return this.parseFragments(results);
   }
 

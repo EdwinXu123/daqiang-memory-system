@@ -9,7 +9,7 @@
 
 import crypto from 'crypto';
 import type { LanceDBClient } from './lancedb';
-import { escapeString, parseEmbedding } from './db-utils';
+import { escapeString, parseEmbedding, parseTags } from './db-utils';
 
 export interface Skill {
   id: string;
@@ -46,26 +46,9 @@ export class SkillStore {
   private escapeString = escapeString;
 
   async add(options: AddSkillOptions): Promise<string> {
-    const id = crypto.randomUUID();
-    const now = Date.now();
-
-    const skill: Skill = {
-      id,
-      name: options.name,
-      description: options.description,
-      category: options.category,
-      content: options.content,
-      embedding: options.embedding || new Array(1024).fill(0),
-      tags: options.tags ?? [],
-      triggers: options.triggers ?? [],
-      isSystem: options.isSystem ?? false,
-      sourcePath: options.sourcePath,
-      createdAt: now,
-      updatedAt: now,
-      usageCount: 0,
-    };
-
-    await (await this.db.getSkillTable()).add([skill as any]);
+    // 单条写入曾因缺 Int64 列（usageCount/lastUsedAt）直接报错，批量路径字段是全的；
+    // 统一走 addBatch，保证两条路径写入的行结构一致。
+    const [id] = await this.addBatch([options]);
     return id;
   }
 
@@ -134,11 +117,12 @@ export class SkillStore {
   async incrementUsage(id: string): Promise<void> {
     const table = await this.db.getSkillTable();
     const now = Date.now();
-    // 必须用 valuesSql：values 是字面量，'usageCount + 1' 会被当成字符串、BigInt 也不被 toSQL 支持
+    // 必须用 valuesSql：values 是字面量，'usageCount + 1' 会被当成字符串、BigInt 也不被 toSQL 支持。
+    // 表达式里的列名要加反引号（双引号会被当字符串字面量 → Utf8 + Int64 类型错误）。
     await (table as any).update({
       where: `id = '${this.escapeString(id)}'`,
       valuesSql: {
-        usageCount: "usageCount + 1",
+        usageCount: '\`usageCount\` + 1',
         lastUsedAt: String(now)
       }
     });
@@ -170,16 +154,8 @@ export class SkillStore {
   }
 
   private parseEmbedding = parseEmbedding;
-  
-  private parseTags = (tags: any) => {
-    if (!tags) return [];
-    if (Array.isArray(tags)) return tags;
-    try { return JSON.parse(tags); } catch { return []; }
-  };
 
-  private parseTriggers = (triggers: any) => {
-    if (!triggers) return [];
-    if (Array.isArray(triggers)) return triggers;
-    try { return JSON.parse(triggers); } catch { return []; }
-  };
+  /** LanceDB 返回的 tags/triggers 是 Arrow Vector 而不是普通数组，统一交给 db-utils 解析 */
+  private parseTags = parseTags;
+  private parseTriggers = parseTags;
 }
