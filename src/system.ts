@@ -522,6 +522,12 @@ export class MemorySystem {
       if (fragment.is_failed || fragment.isFailed) {
         return;
       }
+      // 0.1 失败后处于冷却期的碎片也不再尝试：markFailed 现在只累计次数，冷却期过了才值得再试，
+      // 否则每次检索都会对一个已知提炼失败的碎片白调一次 LLM。
+      const retryAfter = Number((fragment as any).dream_retry_after ?? (fragment as any).dreamRetryAfter ?? 0);
+      if (retryAfter > Date.now()) {
+        return;
+      }
 
       // 0.5 纯 USER 碎片不单独晋级（2026-10-25）
       // hook 把每条消息单独存碎片：USER 一条、ASSISTANT 一条。检索按相关性返回，

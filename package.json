@@ -40,6 +40,14 @@
     "testMatch": [
       "**/tests/**/*.test.ts"
     ],
+    "coverageThreshold": {
+      "global": {
+        "statements": 53,
+        "branches": 40,
+        "functions": 51,
+        "lines": 55
+      }
+    },
     "moduleFileExtensions": [
       "ts",
       "js",
