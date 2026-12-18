@@ -318,7 +318,7 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 
 ## 10. 修复记录（本轮之后）
 
-验证门槛：每次提交前 `npx tsc --noEmit` + `npx jest` + `npm run build`。测试基线 19 suites / 72 tests → 22 suites / 84 tests。
+验证门槛：每次提交前 `npx tsc --noEmit` + `npx jest` + `npm run build`。测试基线 19 suites / 72 tests → 40 suites / 345 tests；真实覆盖率（`collectCoverageFrom` 全量 `src/**/*.ts`）语句 73.4% / 分支 64.7% / 函数 71.0% / 行 75.8%。
 
 | 提交 | 内容 |
 |---|---|
@@ -334,6 +334,11 @@ L4 raw_fragments ──做梦──► L2 refined_memory ──超限降级─�
 | `9845739` | 本报告补修复记录 |
 | `b24d608` | `getUndreamed` 两段式（先投影 id/timestamp，不再整表拉 embedding；35ms → 20ms）、游标 `>=` 不漏同毫秒碎片（dreamloop 用 attemptedIds 防重）、按 id 操作统一转义 |
 | `8c77a03` | `checkpoint.save` 原子写（tmp + rename）、`parseMemories` 不再读不存在的 `agent` 列 |
+| `9d6340d` | 失败碎片改为带冷却的重试（1/2/4/8 天，第 5 次永久作废），不再一次失败永久跳过 |
+| `50dad1b` | 做梦主管线与检索主路径端到端测试；路 B 跳过冷却中碎片 |
+| `9521505` | `MemorySystem` 门面 23 例（`system.ts` 0% → 74.5%） |
+| `826eff0` | scheduler / optimize / rerank / archive / hybrid 内部逻辑测试 |
+| `c4ec758` | 测试补齐到 40 套件 / 345 用例，真实覆盖率 73.4%；jest 门槛上调至 72/63/69/74 |
 | hook `dab0739` | 会话摘要用上一轮活动时间判定、不 close 全局单例、未实现时只提示一次；HOOK.md 提交 |
 
 已修的 P0：#1–#15。已修的 P1：全部 10 条。
