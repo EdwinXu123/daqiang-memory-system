@@ -273,22 +273,24 @@ export class FragmentStore {
     const whereClause = `id IN (${ids.map(id => `'${this.escapeString(id)}'`).join(',')})`;
     const rows = await table.query().where(whereClause).select(["id", "dream_attempts"]).toArray();
 
-    // 按 (新次数, 是否作废) 分组，一组一次 update，避免逐条更新
-    const groups = new Map<string, { attempts: number; retryAfter: bigint; failed: boolean; ids: string[] }>();
+    // 按 prev 次数分组，一组一次 update；where 带上次数做乐观锁，
+    // 避免并发两次 markFailed 都读到 prev=0、都写成 1（少算一次失败，冷却白等）
+    const groups = new Map<number, { attempts: number; retryAfter: bigint; failed: boolean; ids: string[] }>();
     for (const r of rows) {
       const prev = Number(r.dream_attempts ?? 0);
       const attempts = prev + 1;
       const failed = attempts >= maxAttempts;
       const delayMin = Math.min(baseMinutes * Math.pow(2, prev), capMinutes);
       const retryAfter = failed ? BigInt(0) : BigInt(now + delayMin * 60_000);
-      const key = `${attempts}|${failed}`;
-      const g = groups.get(key) ?? { attempts, retryAfter, failed, ids: [] };
+      const g = groups.get(prev) ?? { attempts, retryAfter, failed, ids: [] };
       g.ids.push(String(r.id));
-      groups.set(key, g);
+      groups.set(prev, g);
     }
-    for (const g of groups.values()) {
+    for (const [prev, g] of groups) {
+      const idList = g.ids.map(id => `'${this.escapeString(id)}'`).join(',');
+      const prevCond = prev === 0 ? `(dream_attempts = 0 OR dream_attempts IS NULL)` : `dream_attempts = ${prev}`;
       await table.update({
-        where: `id IN (${g.ids.map(id => `'${this.escapeString(id)}'`).join(',')})`,
+        where: `id IN (${idList}) AND ${prevCond}`,
         values: { dream_attempts: g.attempts, dream_retry_after: Number(g.retryAfter), is_failed: g.failed },
       });
     }
@@ -448,16 +450,18 @@ export class FragmentStore {
     const rawResults = await table.query().where("is_expired = true AND timestamp < " + cutoff).toArray();
     if (rawResults.length === 0) return 0;
     const ids = rawResults.map((r: Record<string, unknown>) => r.id as string);
-    const whereClause = `id IN (${ids.map((id: string) => `'${this.escapeString(id)}'`).join(', ')})`;
-    try {
+    // 分块删：几千个 id 拼成一条超长 IN 容易撞查询长度上限
+    let deleted = 0;
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const whereClause = `id IN (${chunk.map((id: string) => `'${this.escapeString(id)}'`).join(', ')})`;
+      // 不吞异常：调用方（每月大扫除）必须知道删除失败，否则会以为清理成功、磁盘继续涨
       await table.delete(whereClause);
-      console.log(`[FragmentStore] 物理删除 ${ids.length} 条过期碎片 (age >= ${cleanupAgeDays}天)`);
-      this.cache = null;
-      return ids.length;
-    } catch (e: any) {
-      console.error(`[FragmentStore] deleteExpiredFragments failed:`, (e as Error).message);
-      return 0;
+      deleted += chunk.length;
     }
+    console.log(`[FragmentStore] 物理删除 ${deleted} 条过期碎片 (age >= ${cleanupAgeDays}天)`);
+    this.cache = null;
+    return deleted;
   }
 
   private parseFragments(results: Record<string, unknown>[]): Fragment[] {

@@ -52,6 +52,10 @@ export interface LanceDBConfig {
 export class LanceDBClient {
   private conn: Connection | null = null;
   private tables: Map<string, Table> = new Map();
+  // 就绪标志和 init 串行化：不能拿 conn 当「已初始化」的判据，
+  // init 中途失败会留下「已连接但表没建全」的半状态，之后永远不重试。
+  private initialized: boolean = false;
+  private initPromise: Promise<void> | null = null;
 
   // 暴露 conn 和 tables 供外部访问（迁移需要）
   get connection() { return this.conn; }
@@ -76,27 +80,48 @@ export class LanceDBClient {
    * 初始化所有表
    */
   async init(): Promise<void> {
+    if (this.initialized) return;
+    // 并发调用只跑一份，否则同名 createTable 会撞 already exists
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = this.doInit();
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+
+  private async doInit(): Promise<void> {
     if (!this.conn) {
       throw new Error("Database not connected. Call connect() first.");
     }
 
-    await this.initFragmentsTable();
-    await this.initMemoryTable();
-    await this.initArchiveTable();
-    await this.initSignalsTable();
-    await this.initProfilesTable();
-    await this.initEventsTable();
-    await this.initResourceTable();  // 新增
-    await this.initSkillTable();    // 新增
+    try {
+      await this.initFragmentsTable();
+      await this.initMemoryTable();
+      await this.initArchiveTable();
+      await this.initSignalsTable();
+      await this.initProfilesTable();
+      await this.initEventsTable();
+      await this.initResourceTable();  // 新增
+      await this.initSkillTable();    // 新增
 
-    // FTS 索引统一在 init 末尾创建（所有表已就绪）
-    await this.createFtsIndex("raw_fragments", "content");
-    await this.createFtsIndex("refined_memory", "content");
-    await this.createFtsIndex("archived_memory", "content");
-    await this.createFtsIndex("resources", "content");   // 新增
-    await this.createFtsIndex("skills", "content");      // 新增
+      // FTS 索引统一在 init 末尾创建（所有表已就绪）
+      await this.createFtsIndex("raw_fragments", "content");
+      await this.createFtsIndex("refined_memory", "content");
+      await this.createFtsIndex("archived_memory", "content");
+      await this.createFtsIndex("resources", "content");   // 新增
+      await this.createFtsIndex("skills", "content");      // 新增
 
-    console.log("[LanceDB] All tables initialized");
+      this.initialized = true;
+      console.log("[LanceDB] All tables initialized");
+    } catch (error) {
+      // 不留半状态：清掉已打开的表，下次调用从头重试
+      this.tables.clear();
+      this.initialized = false;
+      console.error("[LanceDB] init failed, will retry on next call:", error);
+      throw error;
+    }
   }
 
   /**
@@ -411,14 +436,14 @@ export class LanceDBClient {
   private connectingPromise: Promise<void> | null = null;
 
   private async ensureConnected(): Promise<void> {
-    if (this.conn) return;
+    if (this.initialized) return;
     if (this.connectingPromise) {
       await this.connectingPromise;
       return;
     }
     console.log("[LanceDB] 连接为空，自动重连...");
     this.connectingPromise = (async () => {
-      await this.connect();
+      if (!this.conn) await this.connect();
       await this.init();
     })();
     try {
@@ -671,11 +696,21 @@ export class LanceDBClient {
    * 关闭数据库连接
    */
   async close(): Promise<void> {
+    // 等正在进行的 init 结束：否则它会在 close 之后把表塞回 tables、把 initialized 置 true
+    if (this.connectingPromise) {
+      try { await this.connectingPromise; } catch { /* init 失败也没关系，下面照样关 */ }
+    }
+    // 真正释放原生资源：只丢引用要等 GC，长驻进程会反复泄漏连接和索引内存
+    for (const table of this.tables.values()) {
+      try { await (table as any).close?.(); } catch { /* ignore */ }
+    }
+    this.tables.clear();
     if (this.conn) {
+      try { await (this.conn as any).close?.(); } catch { /* ignore */ }
       this.conn = null;
-      this.tables.clear();
       console.log("[LanceDB] Connection closed");
     }
+    this.initialized = false;
   }
 
   // ========================================

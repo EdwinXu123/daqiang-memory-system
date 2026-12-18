@@ -50,6 +50,7 @@ export class FragmentSignalStore {
     try {
       await (await this.db.getSignalsTable() as any).add([signal]);
     } catch (error) {
+      // 召回信号是辅助数据：写失败只丢一条统计，绝不能因此让整次检索报错
       console.error("[FragmentSignalStore] add failed:", error);
     }
 
@@ -76,8 +77,23 @@ export class FragmentSignalStore {
     try {
       await (await this.db.getSignalsTable() as any).add(entries);
     } catch (error) {
+      // 同上：辅助数据写失败只记日志，不打断检索
       console.error("[FragmentSignalStore] addBatch failed:", error);
     }
+  }
+
+  /**
+   * 清理过期信号（默认保留 180 天）
+   * 信号表只增不减，不清理的话每条检索都往表里塞一行，几年后全量扫描会慢到拖垮 Dream Loop。
+   */
+  async deleteOlderThan(maxAgeDays: number = 180): Promise<number> {
+    const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+    const table = await this.db.getSignalsTable();
+    const count = await table.countRows(`retrievedAt < ${cutoff}`);
+    if (count === 0) return 0;
+    await table.delete(`retrievedAt < ${cutoff}`);
+    console.log(`[FragmentSignalStore] 清理 ${count} 条 ${maxAgeDays} 天前的召回信号`);
+    return count;
   }
 
   /**

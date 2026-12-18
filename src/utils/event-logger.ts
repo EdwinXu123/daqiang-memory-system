@@ -69,15 +69,20 @@ export interface DreamEventRecord {
 }
 
 export class DreamEventLogger {
-  private logPath: string;
+  private dataDir: string;
+  private logPath: string = "";
+  private currentDate: string = "";
   private writeStream: fs.WriteStream | null = null;
 
-  constructor(_dataDir?: string) {
-    this.logPath = path.join(DATA_DIR, `dream_events_${cstDate()}.csv`);
+  constructor(dataDir?: string) {
+    // 用调用方给的 data 目录（跟着配置走），否则日志会写到安装目录，换个部署就找不到了
+    this.dataDir = dataDir ?? DATA_DIR;
+    this.logPath = path.join(this.dataDir, `dream_events_${cstDate()}.csv`);
   }
 
   private ensureHeader(): void {
     if (!fs.existsSync(this.logPath)) {
+      fs.mkdirSync(this.dataDir, { recursive: true });
       fs.writeFileSync(
         this.logPath,
         "timestamp,event,batch,fragments,detail,duration_ms,error\n",
@@ -87,14 +92,34 @@ export class DreamEventLogger {
   }
 
   private open(): void {
+    const today = cstDate();
+    // 长驻进程跨天：文件名是按天算的，不换文件就会一直写昨天那个
+    if (this.writeStream && this.currentDate !== today) {
+      try { this.writeStream.end(); } catch { /* ignore */ }
+      this.writeStream = null;
+    }
     if (!this.writeStream) {
-      this.ensureHeader();
-      this.writeStream = fs.createWriteStream(this.logPath, { flags: "a" });
+      this.currentDate = today;
+      this.logPath = path.join(this.dataDir, `dream_events_${today}.csv`);
+      try {
+        this.ensureHeader();
+        const stream = fs.createWriteStream(this.logPath, { flags: "a" });
+        // 没有 error 监听时，EPIPE/ENOSPC/EACCES 会变成未捕获异常，把整个进程带走
+        stream.on("error", (err) => {
+          console.error("[DreamEventLogger] 写日志失败，暂停日志:", err.message);
+          if (this.writeStream === stream) this.writeStream = null;
+          try { stream.destroy(); } catch { /* ignore */ }
+        });
+        this.writeStream = stream;
+      } catch (e: any) {
+        console.error("[DreamEventLogger] 打开日志失败:", e?.message ?? e);
+      }
     }
   }
 
   log(record: DreamEventRecord): void {
     this.open();
+    if (!this.writeStream) return; // 日志失败不能影响做梦主流程
     const row = [
       record.timestamp,
       record.event,
@@ -104,7 +129,11 @@ export class DreamEventLogger {
       record.duration_ms ?? "",
       escapeCSVField(record.error ?? ""),
     ].join(",");
-    this.writeStream!.write(row + "\n");
+    try {
+      this.writeStream.write(row + "\n");
+    } catch (e: any) {
+      console.error("[DreamEventLogger] 写入失败:", e?.message ?? e);
+    }
   }
 
   event(event: DreamEvent, detail?: string): void {

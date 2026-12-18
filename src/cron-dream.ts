@@ -213,6 +213,13 @@ async function runDream() {
             opt.tables.map((t: any) => `${t.name}:${t.rowsBefore}→${t.rowsAfter}`).join(", ")
           );
 
+          // 召回信号只增不减，顺手清掉 180 天前的（保留期内足够评估碎片热度）
+          try {
+            await ms.signalStore.deleteOlderThan(180);
+          } catch (e: any) {
+            console.log("[cron-dream] 信号清理失败（不影响主流程）:", e?.message ?? e);
+          }
+
           // 180 天归档复审：只报告 + 续期，不删除任何数据
           try {
             const review = await ms.reviewArchivedMemories();

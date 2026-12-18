@@ -934,6 +934,10 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
       // 关闭数据库
       await this.db.close();
       this.initialized = false;
+      // 单例已经被关掉，就不能再被 getMemorySystem 返回（否则后续调用拿到一个死实例）
+      if (singletonInstance === this) {
+        singletonInstance = null;
+      }
       console.log("[MemorySystem] Closed");
     } catch (error) {
       console.error("[MemorySystem] close failed:", error);
@@ -1090,6 +1094,8 @@ export async function createMemorySystem(
  * 创建 MemorySystem 单例(用于全局共享)
  */
 let singletonInstance: MemorySystem | null = null;
+// 并发调用只创建一份：两个调用同时看到 null 会建出两套系统、抢同一个数据库
+let singletonPromise: Promise<MemorySystem> | null = null;
 
 /**
  * 获取或创建 MemorySystem 单例
@@ -1102,10 +1108,17 @@ export async function getMemorySystem(
   config?: Config,
   options?: MemorySystemOptions
 ): Promise<MemorySystem> {
-  if (!singletonInstance) {
-    singletonInstance = await createMemorySystem(config, options);
-  }
-  return singletonInstance;
+  if (singletonInstance) return singletonInstance;
+  if (singletonPromise) return singletonPromise;
+  singletonPromise = createMemorySystem(config, options)
+    .then(ms => {
+      singletonInstance = ms;
+      return ms;
+    })
+    .finally(() => {
+      singletonPromise = null;
+    });
+  return singletonPromise;
 }
 
 /**

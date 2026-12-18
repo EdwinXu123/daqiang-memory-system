@@ -31,7 +31,22 @@ export class CheckpointStore {
     try {
       if (fs.existsSync(this.checkpointPath)) {
         const content = fs.readFileSync(this.checkpointPath, "utf-8");
-        return JSON.parse(content) as DreamCheckpoint;
+        const parsed = JSON.parse(content);
+        // 校验形状：文件被写坏/旧格式时，不能让 NaN 游标一路带进查询
+        if (
+          parsed && typeof parsed === "object" &&
+          Number.isFinite(Number(parsed.lastProcessedTimestamp))
+        ) {
+          return {
+            lastProcessedTimestamp: Number(parsed.lastProcessedTimestamp),
+            lastProcessedId: String(parsed.lastProcessedId ?? ""),
+            batchCount: Number(parsed.batchCount ?? 0) || 0,
+            totalProcessed: Number(parsed.totalProcessed ?? 0) || 0,
+            startedAt: Number(parsed.startedAt ?? 0) || 0,
+            updatedAt: Number(parsed.updatedAt ?? 0) || 0,
+          };
+        }
+        console.warn("[Checkpoint] 内容无效，忽略并从零开始");
       }
     } catch (error) {
       console.warn("[Checkpoint] 加载失败:", (error as Error).message);
@@ -41,8 +56,9 @@ export class CheckpointStore {
 
   /**
    * 保存 checkpoint
+   * @returns 是否真的落盘（失败时调用方应提示「中断后会从头重跑」）
    */
-  save(checkpoint: DreamCheckpoint): void {
+  save(checkpoint: DreamCheckpoint): boolean {
     // 原子写：先写临时文件再 rename。
     // 直接覆盖写时，进程若在写到一半被 kill（看门狗 exit(2) / 断电），
     // 会留下半截 JSON，下次 load 解析失败等于整轮进度全丢。
@@ -50,9 +66,11 @@ export class CheckpointStore {
     try {
       fs.writeFileSync(tmp, JSON.stringify(checkpoint, null, 2), "utf-8");
       fs.renameSync(tmp, this.checkpointPath);
+      return true;
     } catch (error) {
       console.error("[Checkpoint] 保存失败:", (error as Error).message);
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
+      return false;
     }
   }
 

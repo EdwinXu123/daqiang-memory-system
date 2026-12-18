@@ -338,14 +338,29 @@ export class MemoryStore {
   }
 
   async deleteBatch(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
     const table = await this.db.getMemoryTable();
-    for (const id of ids) {
-      const safeId = this.escapeString(id);
-      await table.delete(`id = '${safeId}'`);
+    // 一条 IN 删除代替逐条 delete（每跑一次都是完整表扫描，几千条会慢到超时）；
+    // 中途失败时也把已删掉的部分同步到 L1，再抛出去，不让 L1 和 L2 不一致
+    let deleteError: unknown = null;
+    try {
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const idList = chunk.map(id => `'${this.escapeString(id)}'`).join(',');
+        await table.delete(`id IN (${idList})`);
+      }
+    } catch (e) {
+      deleteError = e;
     }
-    
-    // 同步到 Layer 1
-    await this.syncToLayer1();
+
+    // 同步到 Layer 1（删除出错也要同步，L2 已经变了一半）
+    try {
+      await this.syncToLayer1();
+    } catch (e: any) {
+      console.error(`[MemoryStore] deleteBatch 后同步 L1 失败:`, e?.message ?? e);
+      if (!deleteError) throw e;
+    }
+    if (deleteError) throw deleteError;
   }
 
   async count(): Promise<number> {

@@ -293,14 +293,16 @@ export class DreamLoop {
           if (lastFragment) {
             // 补齐模式下这批可能比游标更旧：游标只能前进，不能回退
             lastProcessedTimestamp = Math.max(lastProcessedTimestamp, lastFragment.timestamp);
-            this.checkpointStore.save({
+            if (!this.checkpointStore.save({
               lastProcessedTimestamp,
               lastProcessedId: lastFragment.id,
               batchCount,
               totalProcessed,
               startedAt: Date.now(),
               updatedAt: Date.now()
-            });
+            })) {
+              console.warn("[DreamLoop] checkpoint 未保存：本轮若中断会从头重跑");
+            }
           }
           await new Promise(resolve => setTimeout(resolve, this.config.batchIntervalMs));
           continue;
@@ -426,14 +428,16 @@ export class DreamLoop {
 
         // markDreamed 成功后才更新 checkpoint（同样只前进不回退）
         lastProcessedTimestamp = Math.max(lastProcessedTimestamp, lastFragment.timestamp);
-        this.checkpointStore.save({
+        if (!this.checkpointStore.save({
           lastProcessedTimestamp,
           lastProcessedId: lastFragment.id,
           batchCount,
           totalProcessed,
           startedAt: Date.now(),
           updatedAt: Date.now()
-        });
+        })) {
+          console.warn("[DreamLoop] checkpoint 未保存：本轮若中断会从头重跑");
+        }
 
         totalAdded += addedThisBatch;
         this.eventLogger.l2Write(addedThisBatch, `skip_existing=${skippedExisting}, skip_internal=${skippedInternal}`);
