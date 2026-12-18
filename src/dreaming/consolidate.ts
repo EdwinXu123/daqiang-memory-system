@@ -640,8 +640,14 @@ export class DreamingService {
           if (!e || typeof e !== "object") return null;
           let inferredSourceIds: string[] = [];
           if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
-            inferredSourceIds = e.sourceIds;
-          } else if (sourceIds.length === parsed.entries!.length) {
+            // 只接受本批真实存在的 id，并去重：模型编造的 id 会污染溯源，
+            // 还会让真实来源碎片失去 TTL 豁免（180 天后被过期、270 天后物理删除）。
+            const allowed = new Set(sourceIds);
+            inferredSourceIds = Array.from(new Set(
+              e.sourceIds.filter((id: unknown): id is string => typeof id === "string" && allowed.has(id))
+            ));
+          }
+          if (inferredSourceIds.length === 0 && sourceIds.length === parsed.entries!.length) {
             // 只有条数一一对应时按下标分配才说得通；条数不同时宁可为空，也不要张冠李戴
             inferredSourceIds = [sourceIds[i]];
           }

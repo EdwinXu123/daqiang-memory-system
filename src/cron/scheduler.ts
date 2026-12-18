@@ -96,12 +96,18 @@ function parseCronField(field: string, min: number, max: number): number[] {
         }
       }
     } else {
-      // 单值
+      // 单值：越界必须报错。旧实现静默丢弃，`0 25 * * *` 这种笔误
+      // 会退化成「每天在某个时刻运行」，而使用者以为自己限定了 25 点。
       const num = parseInt(part, 10);
-      if (num >= min && num <= max) {
-        result.push(num);
+      if (!Number.isFinite(num) || num < min || num > max) {
+        throw new Error(`Invalid cron field value: ${part} (expected ${min}-${max})`);
       }
+      result.push(num);
     }
+  }
+
+  if (result.length === 0) {
+    throw new Error(`Invalid cron field: ${field} (no value in ${min}-${max})`);
   }
 
   return [...new Set(result)].sort((a, b) => a - b);
@@ -208,7 +214,7 @@ export function getNextRunTime(cron: string, fromDate?: Date, timezone: string =
 export class CronScheduler {
   private jobs: Map<string, CronJob> = new Map();
   private timers: Map<string, NodeJS.Timeout> = new Map();
-  private runningJobs: Set<string> = new Set();  // 正在执行的 job ID
+  private runningJobs: Map<string, number> = new Map();  // job ID → 正在执行的次数（per-job 并发计数）
   private onExecute?: (job: CronJob) => Promise<void>;
   private defaultConfig: Required<CronConfig>;
   private started: boolean = false;
@@ -283,7 +289,35 @@ export class CronScheduler {
   async triggerJob(id: string): Promise<void> {
     const job = this.jobs.get(id);
     if (job && this.onExecute) {
+      // 手动触发也必须走并发控制，否则能和定时执行同时跑（两个 dream 并发写同一个库）
+      await this.executeJob(job);
+    }
+  }
+
+  /**
+   * 实际执行一个 job（定时与手动触发共用）：按 job 自身的 maxConcurrent 限流。
+   */
+  private async executeJob(job: CronJob): Promise<boolean> {
+    if (!this.onExecute) return false;
+    const maxConcurrent = job.config.maxConcurrent ?? 1;
+    const running = this.runningJobs.get(job.id) ?? 0;
+    if (running >= maxConcurrent) {
+      console.log(`[CronScheduler] Job ${job.id} skipped: ${running}/${maxConcurrent} slots busy`);
+      return false;
+    }
+
+    this.runningJobs.set(job.id, running + 1);
+    job.lastRun = Date.now();
+    try {
       await this.onExecute(job);
+      return true;
+    } catch (error) {
+      console.error(`[CronScheduler] Job ${job.id} failed:`, error);
+      return false;
+    } finally {
+      const left = (this.runningJobs.get(job.id) ?? 1) - 1;
+      if (left > 0) this.runningJobs.set(job.id, left);
+      else this.runningJobs.delete(job.id);
     }
   }
 
@@ -359,26 +393,8 @@ export class CronScheduler {
     }
 
     const timer = setTimeout(async () => {
-      if (job.status === "active" && this.onExecute) {
-        const maxConcurrent = job.config.maxConcurrent ?? 1;
-        if (this.runningJobs.size >= maxConcurrent) {
-          console.log(`[CronScheduler] Job ${job.id} skipped: ${this.runningJobs.size}/${maxConcurrent} slots busy`);
-          // 重新调度下次执行（不加延迟）
-          if (this.started && job.status === "active") {
-            this.scheduleJob(job);
-          }
-          return;
-        }
-
-        this.runningJobs.add(job.id);
-        job.lastRun = Date.now();
-        try {
-          await this.onExecute(job);
-        } catch (error) {
-          console.error(`[CronScheduler] Job ${job.id} failed:`, error);
-        } finally {
-          this.runningJobs.delete(job.id);
-        }
+      if (job.status === "active") {
+        await this.executeJob(job);
       }
 
       // 重新调度下次执行。必须同时看 started：stop() 不改 job.status，

@@ -32,7 +32,7 @@ import { DreamEventLogger } from "./utils/event-logger";
 import { SynapsePruner } from "./dreaming/pruner";
 import { OpenClawLLM } from "./dreaming/llm";
 import { CronScheduler } from "./cron/scheduler";
-import { loadConfig, Config, DEFAULT_CONFIG } from "./config";
+import { loadConfig, parsePositiveInt, Config } from "./config";
 import type { DreamResult } from "./dreaming/dreamloop";
 import { spawn } from "child_process";
 import * as path from "path";
@@ -249,7 +249,7 @@ export class MemorySystem {
       this.signalStore,  // 改造3:传入 signalStore
       {
         scheduledMode: this.config.dreaming.scheduledMode,
-        batchSize: parseInt(process.env.DREAM_BATCH_SIZE || "50", 10),
+        batchSize: parsePositiveInt(process.env.DREAM_BATCH_SIZE, 50),
         batchIntervalMs: Math.max(0, (parseInt(process.env.DREAM_BATCH_INTERVAL_SEC || "30", 10) || 30) * 1000), // 使用与 .env 一致的 *_SEC 配置,避免间隔配置看似生效但实际被忽略
         maxMemoryLines: this.config.dreaming.maxMemoryLines,
         scheduledHour: this.config.dreaming.scheduledHour,
@@ -345,13 +345,15 @@ export class MemorySystem {
     this.ensureInitialized();
 
     try {
-      // 截断长内容(nomic-embed-text 最大 512 tokens,约 2000 字符)
+      // 截断长内容(嵌入模型上下文有限，约 2000 字符)
+      // 按码点截断：String.slice 按 UTF-16 code unit，可能把 emoji/生僻字切成半个代理对
       const MAX_CONTENT_LENGTH = 2000;
-      if (params.content.length > MAX_CONTENT_LENGTH) {
-        console.warn(`[MemorySystem] 内容长度 ${params.content.length} 超过 ${MAX_CONTENT_LENGTH}，已截断`);
+      const codePoints = Array.from(params.content);
+      if (codePoints.length > MAX_CONTENT_LENGTH) {
+        console.warn(`[MemorySystem] 内容长度 ${codePoints.length} 字符 超过 ${MAX_CONTENT_LENGTH}，已截断（后段不再入库）`);
       }
-      const content = params.content.length > MAX_CONTENT_LENGTH
-        ? params.content.slice(0, MAX_CONTENT_LENGTH)
+      const content = codePoints.length > MAX_CONTENT_LENGTH
+        ? codePoints.slice(0, MAX_CONTENT_LENGTH).join("")
         : params.content;
       const embedding = await this.embedding.embed(content);
       const id = await this.fragments.add({
@@ -430,7 +432,9 @@ export class MemorySystem {
           }));
 
         if (signals.length > 0) {
-          this.signalStore.addBatch(signals).catch(err => {
+          // 必须等写入完成：fire-and-forget 时调用方常在 finally 里立刻 close()，
+          // 写入被中途关库杀掉，信号静默丢失（后续晋升/recency 统计全受影响）。
+          await this.signalStore.addBatch(signals).catch(err => {
             console.error("[MemorySystem] record signals failed:", err);
           });
         }
@@ -675,6 +679,19 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
       }
     });
 
+    // spawn 失败(ENOENT/EACCES/EMFILE)会发 error 事件；没有监听就是未捕获异常，宿主直接崩
+    child.on("error", (err) => {
+      console.error(`[MemorySystem] dream 子进程启动失败: ${err.message}`);
+      this.dreamSpawnGuardUntil = 0; // 起不来就别再压着后续触发
+    });
+    if (!child.pid) {
+      console.error("[MemorySystem] dream 子进程未获得 pid，视为触发失败");
+      return {
+        triggered: false, pruned: 0, demoted: 0, added: 0, deleted: 0,
+        processedFragments: 0, memoryLines: 0, durationMs: 0,
+      };
+    }
+
     child.unref();  // 允许父进程退出而不等待子进程
 
     // 立即返回,不等待子进程完成
@@ -697,7 +714,8 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
   async redreamAll(): Promise<{ cleared: number; triggered: boolean }> {
     // 1. 获取所有碎片,筛选出已做梦的
     const table = await this.db.getFragmentsTable();
-    const all = await (table as any).query().where('is_dreamed = true').limit(100000).toArray();
+    // 只取 id 且不设固定上限：旧实现的 100000 会让超出部分的碎片永远不被重跑
+    const all = await (table as any).query().where('is_dreamed = true').select(["id"]).toArray();
     const dreamedIds = all.map((r: any) => r.id);
 
     console.log(`[MemorySystem] redreamAll: 找到 ${dreamedIds.length} 条已做梦碎片,清除 dreamed 标记...`);
@@ -713,8 +731,10 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
 
     // 4. 触发 dream（定时触发会在下次 cron 执行，也可手动触发）
     console.log(`[MemorySystem] redreamAll: 触发做梦...`);
-    await this.dream();
-    return { cleared: dreamedIds.length, triggered: true };
+    // 如实返回 dream() 的结果：锁被占/未到触发条件时它返回 triggered:false，
+    // 旧实现固定 true，调用方会以为重跑已经发生。
+    const dreamResult = await this.dream();
+    return { cleared: dreamedIds.length, triggered: dreamResult.triggered };
   }
 
   /**
@@ -1029,7 +1049,13 @@ ${profileContext ? `--- 用户画像参考 ---\n${profileContext}\n---\n` : ""}
   async getEvents(type?: string, limit: number = 50): Promise<any[]> {
     this.ensureInitialized();
     if (type) {
-      return await this.eventStore.getByType(type as any);
+      // 白名单校验：type 是 string 强转成 EventType 的，任意字符串会进 where 子句
+      const allowed = ["fact", "decision", "commitment", "preference", "question", "foresight"];
+      if (!allowed.includes(type)) {
+        throw new Error(`Unknown event type: ${type} (allowed: ${allowed.join(", ")})`);
+      }
+      // limit 必须生效：旧实现把该类型的全部行都返回了
+      return (await this.eventStore.getByType(type as any)).slice(0, limit);
     }
     const all = await this.eventStore.getByType("fact");
     const decisions = await this.eventStore.getByType("decision");

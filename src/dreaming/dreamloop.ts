@@ -594,11 +594,11 @@ export class DreamLoop {
       try {
         const { EventExtractor } = await import("./event-extractor");
         const extractor = new EventExtractor(this.eventStore, this.fragmentStore);
-        // 获取所有 dreamed=true 的碎片 ID
-        const allFrags = await this.fragmentStore.getAll();
-        const dreamedIds = allFrags.filter(f => f.isDreamed).map(f => f.id);
-        if (dreamedIds.length > 0) {
-          const extractedCount = await extractor.extractAndPersist(dreamedIds);
+        // 一次投影查询取 dreamed=true 的碎片（不读向量、不逐条回表）
+        const dreamedFrags = await this.fragmentStore.getDreamedLight();
+        if (dreamedFrags.length > 0) {
+          const events = extractor.extractFromRecords(dreamedFrags).filter(e => e.confidence >= 0.6);
+          const extractedCount = await extractor.persistEvents(events, dreamedFrags.length);
           console.log(`[DreamLoop] 事件提取完成: ${extractedCount} 个新事件`);
 
           // Step 3b: 将 fact/decision/preference 类型的事件 upsert 到 ProfileStore

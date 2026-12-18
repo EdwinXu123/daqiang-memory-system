@@ -79,6 +79,22 @@ function stealStaleLock(lockFilePath: string, expected: DreamLockPayload | null)
   return true;
 }
 
+/**
+ * 刷新锁文件的 mtime（心跳）。
+ * 锁的过期判定看 mtime：长时间正常运行却不刷新，会被另一个进程当成「卡死的锁」抢走，
+ * 结果两个做梦进程并发写同一个库和 checkpoint。
+ */
+export function touchDreamLock(lockFilePath: string, pid: number = process.pid): void {
+  try {
+    const payload = parseLockPayload(lockFilePath);
+    if (!payload || payload.pid !== pid) return;
+    const now = new Date();
+    fs.utimesSync(lockFilePath, now, now);
+  } catch {
+    /* 锁没了/没权限：下一次 acquire 会重新判断，这里不打扰主流程 */
+  }
+}
+
 export function acquireDreamLock(lockFilePath: string, pid: number = process.pid, ttlMs: number = DEFAULT_LOCK_TTL_MS, retried: boolean = false): boolean {
   try {
     const dir = path.dirname(lockFilePath);

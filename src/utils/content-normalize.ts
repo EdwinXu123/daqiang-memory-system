@@ -15,11 +15,21 @@ export function normalizeForCompare(text: string): string {
 }
 
 /**
+ * 否定词计数：子串判重必须区分「建议删除」和「不建议删除」。
+ * 实测见测试用例：只差一个「不」，语义完全相反。
+ */
+const NEGATION_RE = /(不|没|别|勿|禁止|\b(?:avoid|never|not|no)\b|don't|do not)/gi;
+function negationCount(s: string): number {
+  return (s.match(NEGATION_RE) ?? []).length;
+}
+
+/**
  * 判断两条内容是否算重复。
  * - 归一化后完全相同 → 重复
  * - 一方是另一方的子串（≥15 字）→ 重复。子串意味着信息被完全包含，
  *   不管长度差多少都算重复；去重时保留内容最全的那条，就不会丢信息。
  *   15 字门槛是为了避免"好""收到"这类短句误判。
+ * - 例外：两边的否定词数量不同 → 不算重复（「建议删除」vs「不建议删除」）。
  */
 export function isDuplicateContent(a: string, b: string): boolean {
   const na = normalizeForCompare(a);
@@ -29,7 +39,10 @@ export function isDuplicateContent(a: string, b: string): boolean {
 
   const [shorter, longer] = na.length <= nb.length ? [na, nb] : [nb, na];
   if (shorter.length < 15) return false;
-  return longer.includes(shorter);
+  if (!longer.includes(shorter)) return false;
+  // 子串命中但极性不同：多出来的部分带来了否定，语义相反，不能当重复丢掉
+  if (negationCount(na) !== negationCount(nb)) return false;
+  return true;
 }
 
 /** 在一组已有内容里找重复项，命中返回那条已有内容的下标，否则 -1 */

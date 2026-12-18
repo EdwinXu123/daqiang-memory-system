@@ -130,8 +130,10 @@ export class HybridRetrieval {
     // 按类型过滤时 L4 兜底不能参与：碎片没有 type 字段，混进来就是错类型的结果
     const typeFilter = this.typeFilterOf(opts);
     let fallbackResults: MemoryWithSummary[] = [];
-    if (this.fragmentStore && !typeFilter) {
-      fallbackResults = await this.searchLayer4Fallback(rewritten.rewritten, queryEmbedding, opts.limit!);
+    // 只在主力结果不足时兜底：否则每次查询都多两次 L4 全表扫描，
+    // 且 L4 原始碎片的分数会和精选记忆混在同一尺度里排序。
+    if (this.fragmentStore && !typeFilter && mainResults.length < opts.limit!) {
+      fallbackResults = await this.searchLayer4Fallback(rewritten.rewritten, queryEmbedding, opts.limit! - mainResults.length);
     }
 
     const merged = this.mergeWithFallback(mainResults, fallbackResults);
@@ -277,12 +279,17 @@ export class HybridRetrieval {
     // 向量可用性：embedding 服务失败时会传全 0 向量，此时只走 FTS
     const hasVector = queryEmbedding.some(v => v !== 0);
 
+    // 按类型过滤时放宽候选池：稀有类型在 limit*2 里可能一条都没有，
+    // 过滤后返回空集，而库里其实还有该类型的记忆。
+    const typeFilter = opts.target_type && opts.target_type !== 'all' ? opts.target_type : null;
+    const candidateFactor = typeFilter ? 10 : 2;
+
     // === Layer 2 向量检索 ===
-    const layer2Vector = hasVector ? await this.memoryStore.search(queryEmbedding, opts.limit! * 2) : [];
+    const layer2Vector = hasVector ? await this.memoryStore.search(queryEmbedding, opts.limit! * candidateFactor) : [];
 
     // 按类型过滤（如果在选项中指定了 target_type）
-    const filteredByType = opts.target_type && opts.target_type !== 'all'
-      ? layer2Vector.filter((m: Memory) => m.type === opts.target_type)
+    const filteredByType = typeFilter
+      ? layer2Vector.filter((m: Memory) => m.type === typeFilter)
       : layer2Vector;
 
     const layer2Ids = new Set<string>();
@@ -302,11 +309,11 @@ export class HybridRetrieval {
 
     // === Layer 2 FTS 检索（LanceDB 原生，不走全量加载） ===
     if (opts.useBM25) {
-      const layer2Fts = await this.keywordSearchLayer2(query, opts.limit! * 2);
+      const layer2Fts = await this.keywordSearchLayer2(query, opts.limit! * candidateFactor);
 
       // FTS 结果也按类型过滤
-      const filteredFts = opts.target_type && opts.target_type !== 'all'
-        ? layer2Fts.filter((m: Memory) => m.type === opts.target_type)
+      const filteredFts = typeFilter
+        ? layer2Fts.filter((m: Memory) => m.type === typeFilter)
         : layer2Fts;
 
       for (const m of filteredFts) {
@@ -463,12 +470,16 @@ export class HybridRetrieval {
                        (now - this.layer1Cache.timestamp) < this.LAYER1_CACHE_TTL_MS;
 
     if (!cacheValid) {
-      const sections = this.parseMemoryMarkdownSections(markdown);
-      this.layer1Cache = { sections, md5, timestamp: now };
-
-      this.bm25Layer1.clear();
-      for (const section of sections) {
-        this.bm25Layer1.addDocument(section.id, section.content);
+      if (this.layer1Cache && this.layer1Cache.md5 === md5) {
+        // 内容没变、只是过了 5 秒 TTL：刷新时间戳即可，不必解析+重建 BM25
+        this.layer1Cache.timestamp = now;
+      } else {
+        const sections = this.parseMemoryMarkdownSections(markdown);
+        this.layer1Cache = { sections, md5, timestamp: now };
+        this.bm25Layer1.clear();
+        for (const section of sections) {
+          this.bm25Layer1.addDocument(section.id, section.content);
+        }
       }
     }
 
@@ -676,10 +687,12 @@ export class HybridRetrieval {
         }
 
         let diversity = 1;
-        if (selected.length > 0 && m.embedding && m.embedding.length > 0) {
+        // 零向量不是有效向量：cosine 恒 0，会让重复内容拿到最大多样性加成
+        const mHasVec = !!m.embedding && m.embedding.some(v => v !== 0);
+        if (selected.length > 0 && mHasVec) {
           const similarities = selected
-            .filter(s => s.embedding && s.embedding.length > 0)
-            .map(s => this.cosineSimilarity(m.embedding, s.embedding));
+            .filter(s => s.embedding && s.embedding.some(v => v !== 0))
+            .map(s => this.cosineSimilarity(m.embedding!, s.embedding!));
           if (similarities.length > 0) {
             diversity = 1 - Math.max(...similarities);
           }

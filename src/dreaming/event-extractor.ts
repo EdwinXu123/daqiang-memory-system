@@ -85,16 +85,33 @@ export class EventExtractor {
       const frag = await this.fragmentStore.getById(id);
       if (!frag || !frag.content) continue;
 
-      const events = this.extractHeuristic(frag.content);
-      for (const e of events) {
-        e.subject = frag.sessionId;
-        e.timestampRef = new Date(frag.timestamp).toISOString();
-        e.sourceFragmentId = frag.id;
-      }
-      allEvents.push(...events);
+      allEvents.push(...this.extractFromRecord(frag));
     }
 
     return allEvents;
+  }
+
+  /**
+   * 从已取好的碎片记录提取（不访问数据库）。
+   * 调用方可以一次投影查询拿全量，避免逐条 getById 的 N 次往返。
+   */
+  extractFromRecords(records: Array<{ id: string; content: string; sessionId: string; timestamp: number }>): ExtractedEvent[] {
+    const allEvents: ExtractedEvent[] = [];
+    for (const r of records) {
+      if (!r.content) continue;
+      allEvents.push(...this.extractFromRecord(r));
+    }
+    return allEvents;
+  }
+
+  private extractFromRecord(frag: { id: string; content: string; sessionId: string; timestamp: number }): ExtractedEvent[] {
+    const events = this.extractHeuristic(frag.content);
+    for (const e of events) {
+      e.subject = frag.sessionId;
+      e.timestampRef = new Date(frag.timestamp).toISOString();
+      e.sourceFragmentId = frag.id;
+    }
+    return events;
   }
 
   /**
@@ -107,6 +124,11 @@ export class EventExtractor {
     // 过滤低置信度事件
     const highConfEvents = events.filter(e => e.confidence >= 0.6);
 
+    return this.persistEvents(highConfEvents, fragmentIds.length);
+  }
+
+  /** 把已提取的高置信事件去重写入 EventStore，返回写入条数 */
+  async persistEvents(highConfEvents: ExtractedEvent[], fragmentCount: number): Promise<number> {
     if (highConfEvents.length === 0) return 0;
 
     // 去重添加
@@ -122,7 +144,7 @@ export class EventExtractor {
     }));
 
     await this.eventStore.addBatch(persisted);
-    console.log(`[EventExtractor] Extracted and persisted ${persisted.length} events from ${fragmentIds.length} fragments`);
+    console.log(`[EventExtractor] Extracted and persisted ${persisted.length} events from ${fragmentCount} fragments`);
     return persisted.length;
   }
 

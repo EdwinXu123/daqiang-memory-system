@@ -27,13 +27,21 @@ export function loadFixedConfig(): Config {
   const projectRoot = getProjectRoot();
   const runtimeConfig = loadConfig(); // 统一走 loadConfig，避免子进程绕过 .env / memory-config.json 配置链路
   
+  const defaultStorage: Config["storage"] = {
+    dataDir: path.join(projectRoot, "data", "raw_fragments_db.lance"),
+    archiveDir: path.join(projectRoot, "archive"),
+    memoryMdPath: path.join(projectRoot, "DREAM_MEMORY.md"),
+    lockFilePath: path.join(projectRoot, "data", ".dream_process.lock"),
+  };
   const fixedConfig: Config = {
     ...runtimeConfig,
+    // 只补缺失项，不覆盖用户配置：memory-config.json 里指定的库路径（备份库/测试库）
+    // 必须生效，否则 dream 子进程会对错的库做合并、降级和删除。
     storage: {
-      dataDir: path.join(projectRoot, "data", "raw_fragments_db.lance"),
-      archiveDir: path.join(projectRoot, "archive"),
-      memoryMdPath: path.join(projectRoot, "DREAM_MEMORY.md"),
-      lockFilePath: path.join(projectRoot, "data", ".dream_process.lock")
+      dataDir: runtimeConfig.storage?.dataDir || defaultStorage.dataDir,
+      archiveDir: runtimeConfig.storage?.archiveDir || defaultStorage.archiveDir,
+      memoryMdPath: runtimeConfig.storage?.memoryMdPath || defaultStorage.memoryMdPath,
+      lockFilePath: runtimeConfig.storage?.lockFilePath || defaultStorage.lockFilePath,
     }
   };
   

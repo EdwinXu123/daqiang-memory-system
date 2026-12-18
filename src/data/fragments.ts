@@ -327,6 +327,24 @@ export class FragmentStore {
     return fragments;
   }
 
+  /**
+   * 已做梦碎片的轻量投影（只取事件提取需要的列）。
+   * getAll() 会把整表连 1024 维向量全拉进内存，这里只读 4 列。
+   */
+  async getDreamedLight(): Promise<Array<{ id: string; content: string; sessionId: string; timestamp: number }>> {
+    const table = this.toTable(await this.db.getFragmentsTable());
+    const rows = await table.query()
+      .where("is_dreamed = true")
+      .select(["id", "content", "sessionId", "timestamp"])
+      .toArray();
+    return rows.map((r: Record<string, unknown>) => ({
+      id: String(r.id),
+      content: String(r.content ?? ""),
+      sessionId: String(r.sessionId ?? ""),
+      timestamp: Number(r.timestamp ?? 0),
+    }));
+  }
+
   async getById(id: string): Promise<Fragment | null> {
     const table = this.toTable(await this.db.getFragmentsTable());
     const results = await table.query().where(`id = '${this.escapeString(id)}'`).toArray();

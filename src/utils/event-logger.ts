@@ -78,6 +78,26 @@ export class DreamEventLogger {
     // 用调用方给的 data 目录（跟着配置走），否则日志会写到安装目录，换个部署就找不到了
     this.dataDir = dataDir ?? DATA_DIR;
     this.logPath = path.join(this.dataDir, `dream_events_${cstDate()}.csv`);
+    this.pruneOldLogs();
+  }
+
+  /** 每天一个 CSV，从不清理会无限增长：只保留最近 N 天。 */
+  private pruneOldLogs(keepDays: number = 30): void {
+    try {
+      if (!fs.existsSync(this.dataDir)) return;
+      const cutoff = Date.now() - keepDays * 86400000;
+      for (const name of fs.readdirSync(this.dataDir)) {
+        const m = /^dream_events_(\d{8})\.csv$/.exec(name);
+        if (!m) continue;
+        const filePath = path.join(this.dataDir, name);
+        const stat = fs.statSync(filePath);
+        if (stat.mtimeMs < cutoff) {
+          fs.unlinkSync(filePath);
+        }
+      }
+    } catch (e: any) {
+      console.warn("[DreamEventLogger] 清理旧日志失败:", e?.message ?? e);
+    }
   }
 
   private ensureHeader(): void {

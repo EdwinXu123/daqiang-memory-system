@@ -65,7 +65,7 @@ describe("TraceableHybridRetrieval.retrieve", () => {
     );
 
     const tr = makeTraceable(llm);
-    const out = await tr.retrieve("混合查询", { enableTrace: true });
+    const out = await tr.retrieve("混合查询", { enableTrace: true, enableIntent: true });
 
     expect(out.map(r => r.id).sort()).toEqual(["m1", "r1", "shared"]);
     expect(retrieveSpy.mock.calls.map(c => [c[0], c[1].target_type])).toEqual([

@@ -39,7 +39,6 @@ describe("ResourceStore - Integration", () => {
     expect(r!.tags).toEqual(["文档", "向量"]);
     expect(r!.resourceType).toBe("doc");
     expect(r!.sourcePath).toBe("/tmp/doc.md");
-    expect(r!.lastReferencedAt).toBeUndefined();
   });
 
   it("add 省略可选字段时给默认值", async () => {

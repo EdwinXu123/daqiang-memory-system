@@ -93,13 +93,22 @@ export class SafetyModule {
   /**
    * 递归脱敏 JSON 对象
    */
-  sanitizeJson(value: unknown): { value: string; report: SanitizationReport } {
+  sanitizeJson<T>(value: T): { value: T; report: SanitizationReport } {
     const report: SanitizationReport = this._emptyReport();
     
+    // 逐条累加，不能用 Object.assign：后一个干净字符串会把 changed 重置成 false、计数归零
+    const mergeReport = (r: SanitizationReport): void => {
+      report.changed = report.changed || r.changed;
+      report.textRedactions += r.textRedactions;
+      report.keyRedactions += r.keyRedactions;
+      report.blockedSecretHits += r.blockedSecretHits;
+      report.depthRedactions += r.depthRedactions;
+    };
+
     const sanitizeValue = (v: unknown): any => {
       if (typeof v === "string") {
         const sanitized = this.sanitizeText(v);
-        Object.assign(report, sanitized.report);
+        mergeReport(sanitized.report);
         return sanitized.value;
       }
       if (Array.isArray(v)) {
@@ -115,7 +124,7 @@ export class SafetyModule {
       return v;
     };
 
-    return { value: sanitizeValue(value), report };
+    return { value: sanitizeValue(value) as T, report };
   }
 
   /**

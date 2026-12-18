@@ -13,7 +13,8 @@ function getEnvPath(): string {
 function reloadDotEnv(): void {
   const envPath = getEnvPath();
   if (fs.existsSync(envPath)) {
-    dotenv.config({ path: envPath, override: true });
+    // override:false：运行时已设置的环境变量（测试/调用方）优先，不能被磁盘上的 .env 覆盖
+    dotenv.config({ path: envPath, override: false });
   }
 }
 
@@ -55,7 +56,7 @@ export interface Config {
   };
 }
 
-function parsePositiveInt(value: string | undefined, fallback: number): number {
+export function parsePositiveInt(value: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(value ?? "", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
@@ -105,7 +106,9 @@ function buildDefaultConfig(): Config {
   };
 }
 
-const DEFAULT_CONFIG: Config = buildDefaultConfig();
+// 先加载 .env 再构建默认值：否则导出的 DEFAULT_CONFIG 与 loadConfig() 的结果不一致
+reloadDotEnv();
+export const DEFAULT_CONFIG: Config = buildDefaultConfig();
 
 /**
  * 加载配置（支持从文件覆盖默认配置）
@@ -161,5 +164,3 @@ function deepMerge(target: any, source: any): any {
 export function getConfig(): Config {
   return loadConfig();
 }
-
-export { DEFAULT_CONFIG };

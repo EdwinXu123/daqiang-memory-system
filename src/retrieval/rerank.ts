@@ -7,7 +7,7 @@
 import { Memory } from "../data/memory";
 
 export interface MMRRerankOptions {
-  lambda?: number;      // 多样性权重 (0-1)，越高越多样性
+  lambda?: number;      // 相关性权重 (0-1)：score = lambda*相关性 + (1-lambda)*多样性，越高越看重相关性
   limit?: number;       // 最终返回数量
   /**
    * 时间衰减权重 (0-1)
@@ -141,11 +141,16 @@ export class MMRReranker {
 
         // 多样性分数：与已选结果的最大不相似度
         let diversity = 1;
-        if (selected.length > 0) {
-          const similarities = selected.map(s =>
-            cosineSimilarity(memory.embedding, s.embedding)
-          );
-          diversity = 1 - Math.max(...similarities);
+        // 零向量（如 L1 段落、旧数据）不能参与多样性计算：cosine 恒为 0，
+        // 会被误当成「完全不相似」而拿到最大多样性加成。
+        if (selected.length > 0 && hasUsableEmbedding(memory.embedding)) {
+          const usable = selected.filter(s => hasUsableEmbedding(s.embedding));
+          if (usable.length > 0) {
+            const similarities = usable.map(s =>
+              cosineSimilarity(memory.embedding, s.embedding)
+            );
+            diversity = 1 - Math.max(...similarities);
+          }
         }
 
         // MMR 分数
@@ -209,11 +214,16 @@ export class MMRReranker {
 
         // 多样性分数
         let diversity = 1;
-        if (selected.length > 0) {
-          const similarities = selected.map(s =>
-            cosineSimilarity(memory.embedding, s.embedding)
-          );
-          diversity = 1 - Math.max(...similarities);
+        // 零向量（如 L1 段落、旧数据）不能参与多样性计算：cosine 恒为 0，
+        // 会被误当成「完全不相似」而拿到最大多样性加成。
+        if (selected.length > 0 && hasUsableEmbedding(memory.embedding)) {
+          const usable = selected.filter(s => hasUsableEmbedding(s.embedding));
+          if (usable.length > 0) {
+            const similarities = usable.map(s =>
+              cosineSimilarity(memory.embedding, s.embedding)
+            );
+            diversity = 1 - Math.max(...similarities);
+          }
         }
 
         // MMR 分数

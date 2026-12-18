@@ -128,7 +128,7 @@ export class EventStore {
    */
   async getById(id: string): Promise<Event | null> {
     const table = await this.db.openTable("events");
-    const results = await table.query().where(`id = '${id}'`).limit(1).toArray();
+    const results = await table.query().where(`id = '${escapeString(id)}'`).limit(1).toArray();
     return results.length > 0 ? this._parseEvent(results[0]) : null;
   }
 
@@ -138,7 +138,7 @@ export class EventStore {
   async getByType(eventType: EventType): Promise<Event[]> {
     const table = await this.db.openTable("events");
     const results = await table.query()
-      .where(`event_type = '${eventType}'`)
+      .where(`event_type = '${escapeString(eventType)}'`)
       .toArray();
     return results.map((r: any) => this._parseEvent(r))
       .sort((a, b) => b.createdAt - a.createdAt);
@@ -157,10 +157,14 @@ export class EventStore {
       // FTS 不可用，降级到 LIKE
     }
     const results = await table.query()
-      .where(`content LIKE '%${query.replace(/'/g, "''")}%'`)
-      .limit(limit)
+      // 该版本 LanceDB 不支持 LIKE ... ESCAPE：% 和 _ 无法在 SQL 里转义。
+      // 先用宽松 LIKE 做候选预筛，再在 JS 里按字面子串精确过滤（events 表很小）。
+      .where(`content LIKE '%${escapeString(query)}%'`)
       .toArray();
-    return results.map(r => this._parseEvent(r));
+    return results
+      .map(r => this._parseEvent(r))
+      .filter(e => e.content.includes(query))
+      .slice(0, limit);
   }
 
   /**

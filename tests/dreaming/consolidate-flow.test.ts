@@ -306,7 +306,7 @@ describe("去重（dedup）", () => {
 });
 
 describe("合并（merge）", () => {
-  it("LLM 改写后的条目走「相似但不同」分支：新 id、保留来源并集、用新 embedding", async () => {
+  it("LLM 改写后的条目走「相似但不同」分支：新 id、来源并集只含真实碎片、用新 embedding", async () => {
     const merged = "大哥的公司在南山区科技园（含研发团队）";
     const llm = makeLlm({
       summarize: () => entries([{ content: "大哥的公司在南山区科技园" }]),
@@ -323,7 +323,7 @@ describe("合并（merge）", () => {
 
     expect(out).toHaveLength(1);
     expect(out[0].content).toBe(merged);
-    expect(out[0].sourceFragments).toEqual(["f-llm", "f1"]);
+    expect(out[0].sourceFragments).toEqual(["f1"]);
     expect(out[0].embedding).toEqual([1, 0.5, 0, 0]);
   });
 

@@ -10,7 +10,8 @@ import { IntentAnalyzer, IntentAnalysis } from './intent-analyzer';
 import { LLMClient } from '../dreaming/llm';
 
 export interface TraceableRetrievalOptions extends RetrievalOptions {
-  enableTrace?: boolean;      // 是否启用 trace（默认 true）
+  enableTrace?: boolean;      // 是否输出 trace（纯观测，不影响检索结果）
+  enableIntent?: boolean;     // 是否做意图分析（默认 false；与 trace 解耦，打开 trace 不再改变检索结果）
   printTrace?: boolean;       // 是否打印 trace（默认 false）
 }
 
@@ -54,7 +55,7 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
       // Step 1: 意图分析
       let typedQueries: Array<{ type: string; query: string }> = [{ type: 'all', query }];
       
-      if (this.intentAnalyzer && opts.enableTrace) {
+      if (this.intentAnalyzer && (opts.enableIntent ?? false)) {
         await trace.timedStep('intent_analysis', async () => {
           const intent: IntentAnalysis = await this.intentAnalyzer!.analyze(query);
           typedQueries = intent.typedQueries.map(q => ({ type: q.type, query: q.query }));
@@ -97,7 +98,10 @@ export class TraceableHybridRetrieval extends HybridRetrieval {
       }
 
       // Step 3: 合并结果
-      const results = Array.from(allResults.values());
+      // 多类型检索是分别跑的，合并后必须统一排序，否则结果按类型成块而不是按相关性
+      const results = Array.from(allResults.values()).sort(
+        (a, b) => (((b as any).combinedScore ?? 0) - ((a as any).combinedScore ?? 0))
+      );
       
       await trace.timedStep('merge_results', async () => {
         // 这里可以添加去重、重排序等逻辑

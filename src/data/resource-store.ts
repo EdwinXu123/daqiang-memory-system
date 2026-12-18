@@ -23,7 +23,6 @@ export interface Resource {
   sourcePath?: string;              // 本地文件路径（如果是本地文件）
   createdAt: number;
   updatedAt: number;
-  lastReferencedAt?: number;
 }
 
 export interface AddResourceOptions {
@@ -144,7 +143,6 @@ export class ResourceStore {
       sourcePath: r.sourcePath || undefined,
       createdAt: Number(r.createdAt),
       updatedAt: Number(r.updatedAt),
-      lastReferencedAt: r.lastReferencedAt ? Number(r.lastReferencedAt) : undefined,
     }));
   }
 

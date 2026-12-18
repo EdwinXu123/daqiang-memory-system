@@ -7,7 +7,7 @@
 
 import * as path from "path";
 import * as fs from "fs";
-import { acquireDreamLock, releaseDreamLock } from "./dreaming/lock";
+import { acquireDreamLock, releaseDreamLock, touchDreamLock } from "./dreaming/lock";
 
 // OpenClaw Gateway 配置（用于发送报告）
 const GATEWAY_URL = process.env.OPENCLAW_GATEWAY_URL || "http://127.0.0.1:18789";
@@ -164,6 +164,10 @@ async function runDream() {
     console.log("[cron-dream] Another dream process is running, skip this run.");
     process.exit(0); // 并发冲突时直接退出，保证同一时刻仅一个做梦进程执行
   }
+
+  // 锁心跳：每 10 分钟刷一次 mtime，避免长跑（>2h）的活锁被别的进程当成卡死抢走
+  const lockHeartbeat = setInterval(() => touchDreamLock(DREAM_LOCK_FILE, process.pid), 10 * 60 * 1000);
+  lockHeartbeat.unref();
 
   // 硬性看门狗：不管内部发生什么，超过上限就强制退出。
   // 锁由下面注册的 process.on('exit') 钩子释放，所以这里 exit 不会留死锁。

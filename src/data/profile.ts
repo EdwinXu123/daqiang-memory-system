@@ -263,8 +263,18 @@ export class ProfileStore {
    * 批量 upsert
    */
   async upsertBatch(facets: UpsertFacetOptions[]): Promise<void> {
+    // 逐条写无法整批回滚，但必须把失败如实上报：
+    // 旧实现第 k 条失败时调用方只看到异常，不知道前 k-1 条已落库，重试会重复累加 evidence。
+    const failures: string[] = [];
     for (const f of facets) {
-      await this.upsert(f);
+      try {
+        await this.upsert(f);
+      } catch (e: any) {
+        failures.push(`${f.facetType}/${f.key}: ${e.message}`);
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(`upsertBatch: ${failures.length}/${facets.length} 条失败（其余已写入）: ${failures.slice(0, 3).join("; ")}`);
     }
   }
 
@@ -298,23 +308,29 @@ export class ProfileStore {
   /**
    * 按 key 获取单个 facet
    */
-  async getByKey(key: string): Promise<ProfileFacet | null> {
+  async getByKey(key: string, facetType?: FacetType): Promise<ProfileFacet | null> {
     const table = await this.db.openTable("profiles");
-    const results = await table.query().where(`key = '${escapeString(key)}'`).limit(1).toArray();
-    const facets = this._parseFacets(results);
+    // 同一 key 可能出现在不同 facet_type 下：给了类型就精确查；
+    // 没给时取最近见到的那条（而不是让数据库随便返回一行）。
+    const where = facetType
+      ? `key = '${escapeString(key)}' AND facet_type = '${escapeString(facetType)}'`
+      : `key = '${escapeString(key)}'`;
+    const results = await table.query().where(where).toArray();
+    const facets = this._parseFacets(results).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
     return facets.length > 0 ? facets[0] : null;
   }
 
   /**
    * 设置用户状态（pinned/forgotten）
    */
-  async setUserState(key: string, userState: UserState): Promise<void> {
+  async setUserState(key: string, userState: UserState, facetType?: FacetType): Promise<void> {
     const table = await this.db.openTable("profiles");
-    await table.update({
-      where: `key = '${escapeString(key)}'`,
-      values: { user_state: userState },
-    });
-    console.log(`[ProfileStore] Set ${key} user_state=${userState}`);
+    // 带 facet_type 时只改该类型的行；不带则改该 key 的全部行（兼容旧调用）
+    const where = facetType
+      ? `key = '${escapeString(key)}' AND facet_type = '${escapeString(facetType)}'`
+      : `key = '${escapeString(key)}'`;
+    await table.update({ where, values: { user_state: userState } });
+    console.log(`[ProfileStore] Set ${key}${facetType ? ` (${facetType})` : ""} user_state=${userState}`);
   }
 
   /**

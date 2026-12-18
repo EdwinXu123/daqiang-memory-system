@@ -25,9 +25,12 @@ describe("parseMemoryEntries 来源分配", () => {
     expect(out[0].sourceIds).toEqual([]);
   });
 
-  it("模型自带 sourceIds 时原样保留", () => {
-    const text = JSON.stringify({ entries: [{ content: "大哥的公司搬到了深圳南山区科技园", sourceIds: ["x9"] }] });
-    const out = svc.parseMemoryEntries(text, ["f1"]);
-    expect(out[0].sourceIds).toEqual(["x9"]);
+  it("模型自带 sourceIds：真实的保留，编造的丢弃后按下标兜底", () => {
+    const real = JSON.stringify({ entries: [{ content: "大哥的公司搬到了深圳南山区科技园", sourceIds: ["f1"] }] });
+    expect(svc.parseMemoryEntries(real, ["f1"])[0].sourceIds).toEqual(["f1"]);
+
+    // 模型编造的 id 会让真实来源碎片失去 TTL 豁免，必须过滤
+    const fake = JSON.stringify({ entries: [{ content: "大哥的公司搬到了深圳南山区科技园", sourceIds: ["x9"] }] });
+    expect(svc.parseMemoryEntries(fake, ["f1"])[0].sourceIds).toEqual(["f1"]);
   });
 });

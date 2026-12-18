@@ -98,10 +98,20 @@ export class QueryRewriter {
     }
 
     // Step 2: 同义词替换
-    const synonymKeys = Object.keys(SYNONYMS);
-    for (const key of synonymKeys) {
-      if (result.includes(key)) {
-        result = result.replace(new RegExp(key, 'g'), `${key}|${SYNONYMS[key].join('|')}`);
+    // 长词优先 + 占位符，避免短词的展开插进长词中间：
+    // 旧实现里「数据库」先被展开成「数据库|database|db|sql」，随后「库」又命中
+    // 把它改成「数据数据库|library|...库|...」，查询直接失真。
+    const synonymKeys = Object.keys(SYNONYMS).sort((a, b) => b.length - a.length);
+    const hits = synonymKeys.filter(key => result.includes(key));
+    if (hits.length > 0) {
+      const slots = new Map<string, [string, string]>();
+      hits.forEach((key, i) => {
+        const token = `\u0000SYN${i}\u0000`;
+        slots.set(token, [key, `${key}|${SYNONYMS[key].join('|')}`]);
+        result = result.split(key).join(token);
+      });
+      for (const [token, [key, expanded]] of slots) {
+        result = result.split(token).join(expanded);
         strategies.push(`synonym:${key}`);
       }
     }

@@ -115,7 +115,8 @@ export class OpenClawLLM implements LLMClient {
   private apiKey: string;
   private apiType: string;
   private fallback?: { model: string; baseURL: string; apiKey: string; apiType: string };
-  private readonly requestTimeoutMs: number = parseInt(process.env.LLM_TIMEOUT_SEC || "0") * 1000;
+  // 默认 300 秒：0（不超时）在 socket 静默挂起时会让 Promise 永不 settle，整轮做梦挂死并占着锁
+  private readonly requestTimeoutMs: number = Math.max(1, parseInt(process.env.LLM_TIMEOUT_SEC || "300", 10) || 300) * 1000;
 
   constructor(_config: OpenClawLLMConfig = {}) {
     // 必须从 .env 读取配置
@@ -306,6 +307,8 @@ export class OpenClawLLM implements LLMClient {
     const responseData = await new Promise<string>((resolve, reject) => {
       const req = client.request(reqOptions, (res) => {
         let data = '';
+        // 响应流也要挂 error：没监听时 socket 异常会变成未捕获异常，或让 Promise 永不 settle
+        res.on('error', (err: Error) => reject(err));
         res.on('data', (chunk: Buffer) => { data += chunk.toString(); });
         res.on('end', () => {
           if (res.statusCode && res.statusCode >= 400) {

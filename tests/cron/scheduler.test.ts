@@ -101,8 +101,8 @@ describe("parseCron", () => {
     expect(() => parseCron("*/0 * * * *")).toThrow(/Invalid cron step/);
   });
 
-  it("越界单值被丢弃", () => {
-    expect(parseCron("99 * * * *").minute).toEqual([]);
+  it("越界单值报错而不是静默丢弃", () => {
+    expect(() => parseCron("99 * * * *")).toThrow(/Invalid cron field value/);
   });
 });
 
