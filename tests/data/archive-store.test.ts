@@ -169,6 +169,18 @@ describe("ArchiveStore - Integration", () => {
     warn.mockRestore();
   });
 
+  it("search：空表直接返回，不去碰会报错的 FTS", async () => {
+    const fakeTable = {
+      countRows: async () => 0,
+      vectorSearch: () => ({ limit: () => ({ toArray: async () => { throw new Error("should not be called"); } }) }),
+      search: () => ({ limit: () => ({ toArray: async () => { throw new Error("should not be called"); } }) }),
+    };
+    (t.archive as any).db.getArchiveTable = async () => fakeTable;
+
+    const res = await t.archive.search(unitEmbedding(0), "命中");
+    expect(res).toEqual([]);
+  });
+
   it("normalizeFtsScore：非正值归 0，正分映射到 0-1", () => {
     const n = (t.archive as any).normalizeFtsScore.bind(t.archive);
     expect(n(0)).toBe(0);

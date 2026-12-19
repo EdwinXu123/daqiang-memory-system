@@ -253,6 +253,9 @@ export class ArchiveStore {
     // 1. 向量检索：使用 LanceDB 原生索引，不全量加载
     // 全 0 向量（embedding 服务不可用时的降级值）不参与向量检索，只走 FTS
     const table = await this.db.getArchiveTable();
+    // 空表短路：Lance 对空表做 FTS 会报 "Cannot read empty range"，也不会有任何结果
+    const rowCount = typeof (table as any).countRows === "function" ? await (table as any).countRows() : -1;
+    if (rowCount === 0) return [];
     const hasVector = queryEmbedding.some(v => v !== 0);
     const vectorResults = hasVector
       ? await (table as any).vectorSearch(queryEmbedding).limit(limit * 2).toArray()
