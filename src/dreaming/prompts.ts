@@ -238,6 +238,10 @@ JSON:`,
 
 ${SUMMARY_JSON_SCHEMA}
 
+示例:
+输入: [0] 大哥要求把腾讯云东京 VPS 上的 qzpan 网盘从 frpc 隧道改成 nginx 反代，端口 8443，2026-12-15 已完成。
+输出: {"summaries":[{"abstract":"qzpan 网盘改 nginx 反代","overview":"腾讯云东京 VPS 上的 qzpan 从 frpc 隧道改为 nginx 反代，端口 8443，2026-12-15 完成"}]}
+
 记忆条目:
 {memories}
 

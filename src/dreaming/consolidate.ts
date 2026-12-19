@@ -903,8 +903,8 @@ export class DreamingService {
           if (idx >= 0 && parsed.summaries[idx]) {
             return {
               ...m,
-              abstract: parsed.summaries[idx].abstract || m.abstract,
-              overview: parsed.summaries[idx].overview || m.overview
+              abstract: clip(parsed.summaries[idx].abstract, 30) || clip(m.content, 30),
+              overview: clip(parsed.summaries[idx].overview, 100) || clip(m.content, 100)
             };
           }
           return m;
@@ -917,6 +917,20 @@ export class DreamingService {
     // 失败时返回原样
     return memories;
   }
+}
+
+/**
+ * 摘要兜底：模型不守字数时先压空白，再尽量在标点处截断（不拦腰砍）。
+ */
+export function clip(text: string, max: number): string {
+  const t = (text || "").trim().replace(/\s+/g, " ");
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const lastPunct = Math.max(
+    cut.lastIndexOf("，"), cut.lastIndexOf("。"),
+    cut.lastIndexOf("；"), cut.lastIndexOf(",")
+  );
+  return (lastPunct >= max * 0.6 ? cut.slice(0, lastPunct) : cut).trim();
 }
 
 /**

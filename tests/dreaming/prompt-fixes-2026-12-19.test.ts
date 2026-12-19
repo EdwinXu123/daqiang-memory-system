@@ -4,7 +4,7 @@
  * 2. contradiction 的编号按时间从旧到新（keep_newer 才真的是「留新的」）
  */
 
-import { DreamingService } from "../../src/dreaming/consolidate";
+import { DreamingService, clip } from "../../src/dreaming/consolidate";
 import { Memory } from "../../src/data/memory";
 
 function mem(over: Partial<Memory> & { id: string; content: string }): Memory {
@@ -71,6 +71,30 @@ describe("merge 按输入编号配对", () => {
     // 无 embedding 服务时相似度算不出来 → 当成全新条目，但不会丢输入
     expect(out).toHaveLength(2);
     expect(out.some(m => m.id === "m0")).toBe(true);
+  });
+});
+
+describe("摘要长度校验", () => {
+  it("clip：超长时在标点处截断，不拦腰砍", () => {
+    const long = "大哥要求把腾讯云东京 VPS 上的 qzpan 网盘从 frpc 隧道改成 nginx 反代，端口 8443，2026-12-15 已完成";
+    const out = clip(long, 30);
+    expect(out.length).toBeLessThanOrEqual(30);
+    expect(out.endsWith("，")).toBe(false);
+  });
+
+  it("generateSummaries：超长摘要被夹到 30/100 字，空摘要用原文兜底", async () => {
+    const llm = makeLlm({
+      abstract: () => JSON.stringify({ summaries: [{ abstract: "很长的摘要".repeat(10), overview: "" }] }),
+    });
+    const svc = new DreamingService(llm as any);
+
+    const out: Memory[] = await (svc as any).generateSummaries([
+      mem({ id: "m1", content: "大哥要求把备份脚本放到 /Users/edwin/Project/bin 目录下并加执行权限" }),
+    ]);
+
+    expect(out[0].abstract!.length).toBeLessThanOrEqual(30);
+    expect(out[0].overview!.length).toBeGreaterThan(0);
+    expect(out[0].overview!.length).toBeLessThanOrEqual(100);
   });
 });
 
