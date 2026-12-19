@@ -77,7 +77,7 @@ export class DreamLoop {
       scheduledHour: config.scheduledHour ?? 3,
       memoryMdPath: config.memoryMdPath ?? "MEMORY.md",
       dataDir: config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md"),
-      ttlDays: config.ttlDays ?? 180
+      ttlDays: config.ttlDays ?? 365
     };
     this.checkpointStore = new CheckpointStore(config.dataDir ?? path.dirname(config.memoryMdPath ?? "MEMORY.md"));
     this.eventLogger = eventLogger ?? new DreamEventLogger(this.config.dataDir);
@@ -677,11 +677,10 @@ export class DreamLoop {
     }
 
     // Step 5: 物理删除已过期较久的碎片（释放 LanceDB 表大小和内存）
-    // cleanupAgeDays=90：过期标记后至少90天才物理删除，确保不会误删刚被晋升为记忆的碎片
+    // 过期标记本身就由 TTL 控制（且晋升为记忆的碎片豁免），这里直接删已过期的即可
     // 注意：不能放在「本轮发现过期候选」的 if 里，否则没有新候选的轮次永远不会清理旧的过期碎片。
-    const DELETE_EXPIRED_AGE_DAYS = 90;
     try {
-      const deletedCount = await this.fragmentStore.deleteExpiredFragments(DELETE_EXPIRED_AGE_DAYS);
+      const deletedCount = await this.fragmentStore.deleteExpiredFragments();
       if (deletedCount > 0) {
         totalDeleted += deletedCount;
         console.log(`[DreamLoop] 物理删除 ${deletedCount} 条过期碎片`);

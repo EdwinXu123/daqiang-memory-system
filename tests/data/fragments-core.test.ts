@@ -201,17 +201,17 @@ describe("FragmentStore 核心路径 - Integration", () => {
     expect(await t.fragments.getExpiredCandidates(1)).toEqual([]);
   });
 
-  it("deleteExpiredFragments：只物理删除过期且超过清理年龄的碎片", async () => {
-    const old = await t.fragments.add(opts("过期且很老", { timestamp: Date.now() - 100 * 86400_000 }));
+  it("deleteExpiredFragments：物理删除所有已过期碎片", async () => {
+    const old = await t.fragments.add(opts("过期且很老", { timestamp: Date.now() - 400 * 86400_000 }));
     const fresh = await t.fragments.add(opts("过期但还新", { timestamp: Date.now() - 86400_000 }));
     await t.fragments.markExpired([old, fresh]);
 
-    expect(await t.fragments.deleteExpiredFragments(90)).toBe(1);
+    expect(await t.fragments.deleteExpiredFragments()).toBe(2);
     expect(await t.fragments.getById(old)).toBeNull();
-    expect(await t.fragments.getById(fresh)).not.toBeNull();
+    expect(await t.fragments.getById(fresh)).toBeNull();
 
     // 没有符合条件的行时返回 0
-    expect(await t.fragments.deleteExpiredFragments(90)).toBe(0);
+    expect(await t.fragments.deleteExpiredFragments()).toBe(0);
   });
 
   it("markExpired / resetDreamTags：底层 update 失败时向上抛出，不吞错", async () => {

@@ -443,7 +443,7 @@ export class FragmentStore {
       .slice(0, limit);
   }
 
-  async getExpiredCandidates(ttlDays: number = 180): Promise<Fragment[]> {
+  async getExpiredCandidates(ttlDays: number = 365): Promise<Fragment[]> {
     const table = this.toTable(await this.db.getFragmentsTable());
     const cutoff = Date.now() - ttlDays * 24 * 60 * 60 * 1000;
     const rawResults = await table.query().where("is_dreamed = true AND is_expired = false").toArray();
@@ -483,10 +483,9 @@ export class FragmentStore {
     return before;
   }
 
-  async deleteExpiredFragments(cleanupAgeDays: number = 90): Promise<number> {
+  async deleteExpiredFragments(): Promise<number> {
     const table = this.toTable(await this.db.getFragmentsTable());
-    const cutoff = Date.now() - cleanupAgeDays * 24 * 60 * 60 * 1000;
-    const rawResults = await table.query().where("is_expired = true AND timestamp < " + cutoff).toArray();
+    const rawResults = await table.query().where("is_expired = true").toArray();
     if (rawResults.length === 0) return 0;
     const ids = rawResults.map((r: Record<string, unknown>) => r.id as string);
     // 分块删：几千个 id 拼成一条超长 IN 容易撞查询长度上限
@@ -498,7 +497,7 @@ export class FragmentStore {
       await table.delete(whereClause);
       deleted += chunk.length;
     }
-    console.log(`[FragmentStore] 物理删除 ${deleted} 条过期碎片 (age >= ${cleanupAgeDays}天)`);
+    console.log(`[FragmentStore] 物理删除 ${deleted} 条过期碎片`);
     this.cache = null;
     return deleted;
   }

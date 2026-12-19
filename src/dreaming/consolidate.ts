@@ -257,7 +257,7 @@ export class DreamingService {
             ? e.sourceIds
             // 模型没给来源时，退化成「本批全部碎片」而不是随便取前 10 个
             : fragments.map(f => f.id),
-        // 注意：这里绝不能截断。sourceFragments 决定碎片 180 天后的 TTL 豁免，
+        // 注意：这里绝不能截断。sourceFragments 决定碎片 365 天后的 TTL 豁免，
         // 截掉的那些来源碎片会被当「从未被引用」过期、最终物理删除，溯源不可恢复。
       });
     }
@@ -733,7 +733,7 @@ export class DreamingService {
           let inferredSourceIds: string[] = [];
           if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
             // 只接受本批真实存在的 id 或 F 编号：模型编造的 id 会污染溯源，
-            // 还会让真实来源碎片失去 TTL 豁免（180 天后被过期、270 天后物理删除）。
+            // 还会让真实来源碎片失去 TTL 豁免（365 天后被过期、随后物理删除）。
             inferredSourceIds = this.resolveSourceIds(e.sourceIds, sourceIds);
           }
           if (inferredSourceIds.length === 0 && sourceIds.length === parsed.entries!.length) {

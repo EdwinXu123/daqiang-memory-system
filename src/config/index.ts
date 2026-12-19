@@ -90,7 +90,7 @@ function buildDefaultConfig(): Config {
       scheduledMode,
       maxMemoryTextLines: 200,
       scheduledHour,
-      ttlDays: 180
+      ttlDays: 365
     },
     storage: {
       dataDir: DATA_DIR,

@@ -489,7 +489,8 @@ describe("DreamLoop 分支 - 真实 LanceDB", () => {
     const { loop } = makeLoop({ config: { ttlDays: 0 } });
     await loop.run(true);
 
-    expect((await td.fragments.getById(fPlain))!.isExpired).toBe(true);
+    // 标记过期后同一轮就会物理删除，所以这里查的是「还在不在」
+    expect(await td.fragments.getById(fPlain)).toBeNull();
     expect((await td.fragments.getById(fPromoted))!.isExpired).toBe(false);
     expect((await td.fragments.getById(fArchived))!.isExpired).toBe(false);
     expect((await td.fragments.getById(fRecalled))!.isExpired).toBe(false);
@@ -502,7 +503,7 @@ describe("DreamLoop 分支 - 真实 LanceDB", () => {
     jest.spyOn(td.archive, "getAll").mockRejectedValueOnce(new Error("l3 read down"));
     const { loop } = makeLoop({ config: { ttlDays: 0 } });
     await loop.run(true);
-    expect((await td.fragments.getById(f1))!.isExpired).toBe(true);
+    expect(await td.fragments.getById(f1)).toBeNull();
   });
 
   it("物理删除过期碎片：删除成功记录数量", async () => {
