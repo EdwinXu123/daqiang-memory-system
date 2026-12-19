@@ -12,6 +12,7 @@ const path = require("path");
 const crypto = require("crypto");
 const zlib = require("zlib");
 const { DatabaseSync } = require("node:sqlite");
+const { isHeartbeatOnly, isBackgroundNotice, isJunkBlob } = require("./filters.js");
 
 let FragmentStore;
 let EmbeddingService;
@@ -55,7 +56,10 @@ function saveLastProcessedTimestamp() {
   try {
     const obj = {};
     lastProcessedTimestamp.forEach((v, k) => obj[k] = v);
-    fs.writeFileSync(TIMESTAMP_FILE, JSON.stringify(obj), 'utf8');
+    // 原子写：先写临时文件再 rename，中途崩溃不会留下半个 JSON（否则下次全部从 0 重扫）
+    const tmp = TIMESTAMP_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(obj), 'utf8');
+    fs.renameSync(tmp, TIMESTAMP_FILE);
   } catch (e) {
     process.stderr.write(`[SF] 保存时间戳失败: ${e.message}\n`);
   }
@@ -128,7 +132,7 @@ function parseTranscriptFromDb(db, sessionId, sinceMs) {
     rows = db.prepare(`
       SELECT seq, created_at, event_json, event_zstd
       FROM transcript_events
-      WHERE session_id = ? AND created_at > ?
+      WHERE session_id = ? AND created_at >= ?
       ORDER BY seq ASC
     `).all(sessionId, sinceMs || 0);
   } catch (e) {
@@ -195,15 +199,28 @@ async function processSession(db, sessionId) {
 
     let savedCount = 0;
     let maxTs = lastTs;
+    let hadFailure = false;
+    const seenContents = new Set();
 
     for (const msg of newMessages) {
       const content = msg.content;
       const ts = msg.timestampMs;
       if (ts > maxTs) maxTs = ts;
 
+      // 同一批里连续重复的内容只存一次（重试、aborted run 会把同一段话再写一遍）
+      const dedupeKey = msg.role + "|" + String(content || "").trim();
+      if (seenContents.has(dedupeKey)) continue;
+      seenContents.add(dedupeKey);
+
+      if (isJunkBlob(content)) {
+        process.stderr.write(`[SF] 过滤超长无断词内容: ${content.length}字符\n`);
+        continue;
+      }
+
       if (msg.role === "user") {
         if (/Read HEARTBEAT\.md if it exists/.test(content)) continue;
         if (/^\s*\[Queued messages while agent was busy\]/.test(content)) continue;
+        if (isBackgroundNotice(content)) continue;
         if (/<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>/.test(content)) continue;
         if (/^\s*System \(untrusted\):/.test(content)) continue;
         if (/^Note: The previous agent run was aborted/.test(content)) continue;
@@ -215,20 +232,18 @@ async function processSession(db, sessionId) {
         if (content.length < 1) continue;
 
         const savedId = await saveFragment(content, "user", sessionId, ts);
-        if (savedId) savedCount++;
+        if (savedId === null) hadFailure = true;
+        else if (savedId) savedCount++;
 
       } else if (msg.role === "assistant") {
         if (!content || content.trim().length === 0) continue;
         if (content.trim() === "NO_REPLY") continue;
-        if (content.includes("HEARTBEAT_OK")) continue;
-
-        if (content.length > 5000 && !/[\u4e00-\u9fff]/.test(content) && !/[a-zA-Z]{3,}/.test(content)) {
-          process.stderr.write(`[SF] 过滤超长垃圾: ${content.length}字符\n`);
-          continue;
-        }
+        // 只丢「整条就是心跳」的消息；正文里提到 HEARTBEAT_OK 的正常回答要保留
+        if (isHeartbeatOnly(content)) continue;
 
         const savedId = await saveFragment(content, "assistant", sessionId, ts);
-        if (savedId) savedCount++;
+        if (savedId === null) hadFailure = true;
+        else if (savedId) savedCount++;
       }
     }
 
@@ -236,8 +251,14 @@ async function processSession(db, sessionId) {
       process.stderr.write(`[SF] 增量 sk=${sessionId.slice(0, 8)} 新消息${newMessages.length}条 保存=${savedCount}\n`);
     }
 
-    lastProcessedTimestamp.set(sessionId, maxTs);
-    saveLastProcessedTimestamp();
+    if (hadFailure) {
+      // 游标不推进：下轮会重读这一段，已存成功的按 id 命中跳过，不会重复写。
+      // 之前这里无条件推进，导致失败的消息永远采不到。
+      process.stderr.write(`[SF] 有消息保存失败 sk=${sessionId.slice(0, 8)}，游标保持在 ${lastTs}，下轮重试\n`);
+    } else {
+      lastProcessedTimestamp.set(sessionId, maxTs);
+      saveLastProcessedTimestamp();
+    }
 
   } catch (error) {
     process.stderr.write(`[SF] processSession 失败 ${sessionId.slice(0, 8)}: ${error.message}\n`);
@@ -266,7 +287,8 @@ async function ensureDb() {
 
 async function saveFragment(content, role, sessionKey, timestamp) {
   const db = await ensureDb();
-  if (!db) return;
+  // null = 本条没存成功，调用方不能推进游标
+  if (!db) return null;
 
   const dedupeKey = `${timestamp}|${role}|${content}`;
   const id = "ex_" + crypto.createHash("sha256").update(dedupeKey, "utf8").digest("hex");
@@ -303,8 +325,10 @@ async function saveFragment(content, role, sessionKey, timestamp) {
     }
   }
   if (embedError) {
-    process.stderr.write(`[SF] Embedding 最终失败: ${embedError.message}\n`);
-    embedding = new Array(1024).fill(0);
+    // 不写零向量占位：零向量永远不能被向量检索召回，只会留下一行「看着成功、实际失明」的脏数据。
+    // id 由内容决定，本轮不存，下轮轮询看到同一条会自然重试。
+    process.stderr.write(`[SF] Embedding 最终失败，跳过本条（下轮轮询会重试）: ${embedError.message}\n`);
+    return null;
   }
 
   const savedId = await fragmentStore.add({
@@ -367,8 +391,6 @@ async function backfillAllSessions() {
     if (db) { try { db.close(); } catch (e) {} }
   }
 }
-
-setInterval(async () => { await pollOnce(); }, 30 * 60 * 1000);
 
 (async () => {
   await ensureDb();
