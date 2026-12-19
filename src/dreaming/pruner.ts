@@ -27,7 +27,7 @@ export interface SignalBoostConfig {
 }
 
 export interface PruneOptions {
-  maxMemoryLines: number;     // MEMORY.md 最大行数（行数口径，与 MemoryMDStore 的 100 条上限不是一回事）
+  maxMemoryTextLines: number;     // MEMORY.md 最大行数（行数口径，与 MemoryMDStore 的 100 条上限不是一回事）
   // 冷启动参数
   coldStartMinScore: number;   // 冷启动晋升门槛（LLM 评分 ≥ 此值即可晋升，满分10）
   // 信号权重配置
@@ -35,7 +35,7 @@ export interface PruneOptions {
 }
 
 const DEFAULT_OPTIONS: PruneOptions = {
-  maxMemoryLines: 200,
+  maxMemoryTextLines: 200,
   coldStartMinScore: 5,
   signalBoost: {
     recallCountThreshold: 3,
@@ -90,7 +90,7 @@ export class SynapsePruner {
     maxLines?: number,
     newMemoryIds?: Set<string>
   ): PruneResult {
-    const maxMemoryLines = maxLines ?? this.options.maxMemoryLines ?? 200;
+    const maxMemoryTextLines = maxLines ?? this.options.maxMemoryTextLines ?? 200;
     const newMemoryIdSet = newMemoryIds ?? new Set<string>();
     const signalCfg = this.options.signalBoost;
 
@@ -119,7 +119,7 @@ export class SynapsePruner {
     }
 
     // 按行数限制裁剪
-    const trimmedKeep = this.trimByLines(toKeep, maxMemoryLines);
+    const trimmedKeep = this.trimByLines(toKeep, maxMemoryTextLines);
 
     return { toKeep: trimmedKeep };
   }

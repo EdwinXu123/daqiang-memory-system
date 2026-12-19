@@ -3,7 +3,7 @@ import type { Config } from "../../src/config";
 const mockedConfig: Config = {
   embedding: { provider: "openai", model: "m", baseURL: "u", dimension: 768 },
   retrieval: { topK: 10, vectorWeight: 0.7, keywordWeight: 0.3, mmrLambda: 0.5, useBM25: true },
-  dreaming: { scheduledMode: "on", maxMemoryLines: 200, scheduledHour: 3, ttlDays: 30 },
+  dreaming: { scheduledMode: "on", maxMemoryTextLines: 200, scheduledHour: 3, ttlDays: 30 },
   storage: { dataDir: "x", archiveDir: "y", memoryMdPath: "z", lockFilePath: "w" },
   llm: { provider: "openclaw", model: "m", baseURL: "u" }
 };
@@ -21,6 +21,6 @@ describe("fixed-config", () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { loadFixedConfig } = require("../../src/config/fixed-config");
     const result = loadFixedConfig();
-    expect(result.dreaming.maxMemoryLines).toBe(200);
+    expect(result.dreaming.maxMemoryTextLines).toBe(200);
   });
 });

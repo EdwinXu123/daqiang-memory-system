@@ -52,7 +52,7 @@ export interface HotMemory {
 export interface MemoryMDConfig {
   filePath?: string;        // DREAM_MEMORY.md 文件路径
   maxMemories?: number;     // 最大记忆条数，默认 100（注意：这是「条数」；
-                            // 文件「行数」上限是 Pruner 的 maxMemoryLines，默认 200 行，两者口径不同）
+                            // 文件「行数」上限是 Pruner 的 maxMemoryTextLines，默认 200 行，两者口径不同）
   autoSave?: boolean;       // 是否自动保存，默认 true
 }
 

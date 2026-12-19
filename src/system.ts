@@ -187,7 +187,7 @@ export class MemorySystem {
     // 2. 初始化存储层(Layer 2, 3, 4)
     this.fragments = new FragmentStore(this.db);
     this.memories = new MemoryStore(this.db, {
-      maxLines: this.config.dreaming.maxMemoryLines,
+      maxLines: this.config.dreaming.maxMemoryTextLines,
       maxTokens: 4000
     });
     this.archives = new ArchiveStore(this.db);  // Layer 3 使用 LanceDB
@@ -237,7 +237,7 @@ export class MemorySystem {
     const eventLogger = new DreamEventLogger();
     const dreamingService = new DreamingService(llm, this.embedding, eventLogger);
     const pruner = new SynapsePruner({
-      maxMemoryLines: this.config.dreaming.maxMemoryLines,
+      maxMemoryTextLines: this.config.dreaming.maxMemoryTextLines,
     });
 
     this.dreamLoop = new DreamLoop(
@@ -251,7 +251,7 @@ export class MemorySystem {
         scheduledMode: this.config.dreaming.scheduledMode,
         batchSize: parsePositiveInt(process.env.DREAM_BATCH_SIZE, 50),
         batchIntervalMs: Math.max(0, (parseInt(process.env.DREAM_BATCH_INTERVAL_SEC || "30", 10) || 30) * 1000), // 使用与 .env 一致的 *_SEC 配置,避免间隔配置看似生效但实际被忽略
-        maxMemoryLines: this.config.dreaming.maxMemoryLines,
+        maxMemoryTextLines: this.config.dreaming.maxMemoryTextLines,
         scheduledHour: this.config.dreaming.scheduledHour,
         memoryMdPath: this.config.storage.memoryMdPath,
         dataDir: this.config.storage.dataDir,

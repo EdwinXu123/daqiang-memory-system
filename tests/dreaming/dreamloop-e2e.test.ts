@@ -80,7 +80,7 @@ describe("DreamLoop 端到端 - Integration", () => {
         scheduledMode: "off",
         batchSize: 50,
         batchIntervalMs: 0,
-        maxMemoryLines: 200,
+        maxMemoryTextLines: 200,
         memoryMdPath: path.join(tmp, "MEMORY.md"),
         dataDir: tmp,
         ttlDays: 180,

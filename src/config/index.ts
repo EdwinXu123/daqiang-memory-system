@@ -39,7 +39,7 @@ export interface Config {
   };
   dreaming: {
     scheduledMode: "on" | "off";
-    maxMemoryLines: number;
+    maxMemoryTextLines: number;
     scheduledHour: number;
     ttlDays: number; // 碎片过期天数
   };
@@ -88,7 +88,7 @@ function buildDefaultConfig(): Config {
     },
     dreaming: {
       scheduledMode,
-      maxMemoryLines: 200,
+      maxMemoryTextLines: 200,
       scheduledHour,
       ttlDays: 180
     },

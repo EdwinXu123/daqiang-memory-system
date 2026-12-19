@@ -22,7 +22,7 @@ function makeConfig(dir: string): Config {
   return {
     embedding: { provider: "openai", model: "m", baseURL: "http://127.0.0.1:1/v1", dimension: 1024 },
     retrieval: { topK: 10, vectorWeight: 0.7, keywordWeight: 0.3, mmrLambda: 0.5, useBM25: false },
-    dreaming: { scheduledMode: "off", maxMemoryLines: 200, scheduledHour: 3, ttlDays: 180 },
+    dreaming: { scheduledMode: "off", maxMemoryTextLines: 200, scheduledHour: 3, ttlDays: 180 },
     storage: {
       dataDir: path.join(dir, "db"),
       archiveDir: path.join(dir, "archive"),

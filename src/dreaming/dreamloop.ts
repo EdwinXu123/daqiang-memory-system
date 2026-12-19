@@ -26,7 +26,7 @@ export interface DreamConfig {
   /** 每批间隔等待毫秒数 */
   batchIntervalMs?: number;
   /** MEMORY.md 最大行数 */
-  maxMemoryLines: number;
+  maxMemoryTextLines: number;
   /** 最大 token 数 */
   maxTokens?: number;
   /** 定时触发：小时（0-23） */
@@ -71,7 +71,7 @@ export class DreamLoop {
   ) {
     this.config = {
       scheduledMode: config.scheduledMode ?? "on",
-      maxMemoryLines: config.maxMemoryLines,
+      maxMemoryTextLines: config.maxMemoryTextLines,
       batchSize: config.batchSize ?? 50,
       batchIntervalMs: config.batchIntervalMs ?? Math.max(0, (parseInt(process.env.DREAM_BATCH_INTERVAL_SEC || "30", 10) || 30) * 1000),
       scheduledHour: config.scheduledHour ?? 3,
@@ -337,7 +337,7 @@ export class DreamLoop {
           consolidated,
           memories,
           signalStats,
-          this.config.maxMemoryLines,
+          this.config.maxMemoryTextLines,
           newMemoryIds
         );
         // pruner 只返回留下哪些；被筛掉的数量在这里算（本轮新记忆候选 - 留下的）
