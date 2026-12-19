@@ -30,6 +30,8 @@ export interface MemoryEntry {
   content: string;
   tags?: string[];
   sourceIds?: string[];
+  /** 合并类输出用：本条对应哪些输入编号（按输入顺序） */
+  indices?: number[];
 }
 
 export interface ConflictResolution {
@@ -253,7 +255,7 @@ export class DreamingService {
     }
 
     const prompt = DREAM_PROMPTS.merge
-      .replace("{memories}", memories.map(m => m.content).join("\n---\n"));
+      .replace("{memories}", memories.map((m, i) => `[${i}] ${m.content}`).join("\n---\n"));
 
     const response = await this.llmComplete(prompt, "merge");
     const entries = this.parseMemoryEntries(response, []);
@@ -265,7 +267,43 @@ export class DreamingService {
     const used = new Set<number>();  // 已匹配的输入索引
 
     for (const e of entries) {
-      // 对所有输入记忆做 cosine 相似度匹配
+      // 优先按 LLM 给的输入编号配对：编号是确定的，不依赖「模型改写措辞后还算不算相似」
+      const idxs = (e.indices ?? []).filter(i => i >= 0 && i < ensuredMemories.length && !used.has(i));
+      if (idxs.length > 0) {
+        idxs.forEach(i => used.add(i));
+        const matched = idxs.map(i => ensuredMemories[i]);
+        const sameAsSingle = matched.length === 1 && e.content.trim() === matched[0].content.trim();
+        if (sameAsSingle) {
+          // 没合并、内容也没改 → 保留旧数据（不换 id、不重算向量）
+          const m = matched[0];
+          results.push({
+            ...m,
+            tags: e.tags && e.tags.length > 0 ? e.tags : m.tags,
+            updatedAt: Date.now()
+          });
+          continue;
+        }
+        // 真合并了 → 新内容新向量；分数取被合并条目里最高的，标签/来源取并集
+        let newEmb = matched[0].embedding ?? new Array(1024).fill(0);
+        if (this.embeddingService && e.content) {
+          try {
+            newEmb = await this.embeddingService.embed(e.content);
+          } catch { /* embedding 失败就沿用被合并条目的向量 */ }
+        }
+        results.push({
+          id: crypto.randomUUID(),
+          content: e.content,
+          embedding: newEmb,
+          score: Math.max(...matched.map(m => m.score ?? 0)),
+          tags: [...new Set([...(e.tags || []), ...matched.flatMap(m => m.tags || [])])],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          sourceFragments: [...new Set([...(e.sourceIds || []), ...matched.flatMap(m => m.sourceFragments || [])])]
+        });
+        continue;
+      }
+
+      // 没给编号（模型没按格式输出 / 走了解析兜底）→ 退回向量匹配
       let bestIdx = -1;
       let bestSim = 0;
       // 同一条目要对每个输入算相似度：embedding 只算一次，别在循环里重复请求
@@ -408,15 +446,22 @@ export class DreamingService {
       return memories;
     }
 
-    const numberedText = memories.map((m, i) => `[${i}] ${m.content}`).join("\n---\n");
+    // 编号必须按时间从旧到新：「keep_newer 保留编号大的」只有在编号=时间序时才成立。
+    // 批内顺序是 consolidate 产出的顺序，不是时间序，直接编号会把新记忆当旧的删掉。
+    const ordered = [...memories].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+    const numberedText = ordered.map((m, i) => `[${i}] ${m.content}`).join("\n---\n");
     const prompt = DREAM_PROMPTS.contradiction
       .replace("{memories}", numberedText);
 
     const response = await this.llmComplete(prompt, "contradiction");
-    const result = this.applyContradictionResolution(memories, response);
+    const resolved = this.applyContradictionResolution(ordered, response);
+
+    // 恢复调用方原有顺序（按 id 对回；矛盾处理不会改 id）
+    const pos = new Map(memories.map((m, i) => [m.id, i]));
+    resolved.sort((a, b) => (pos.get(a.id) ?? 0) - (pos.get(b.id) ?? 0));
 
     // 矛盾处理后重新生成 embedding（content 可能变了）
-    return this.ensureEmbeddings(result);
+    return this.ensureEmbeddings(resolved);
   }
 
   /**
@@ -654,7 +699,11 @@ export class DreamingService {
           return {
             content: e.content || "",
             tags: e.tags || [],
-            sourceIds: inferredSourceIds
+            sourceIds: inferredSourceIds,
+            // merge 的输出带输入编号；其它提示词没有这个字段，保持 undefined
+            indices: Array.isArray(e.indices)
+              ? e.indices.filter((n: unknown): n is number => typeof n === "number" && Number.isInteger(n))
+              : undefined
           };
         })
         .filter((e) => e !== null) as MemoryEntry[];

@@ -51,6 +51,14 @@ const INTENT_ANALYSIS_PROMPT = `你是一个查询意图分析助手。请将用
   ]
 }
 
+## 拆分原则
+
+- 先判断：这条查询真的需要跨数据类型吗？多数查询只需要 1 条。
+- 最多 3 条，宁少勿多：凑数的低置信度子查询只会缩小检索面、拖慢速度。
+- confidence 低于 0.5 的不要输出。
+- query 用用户提问的语言，不要翻译成英文。
+- 每条 query 要是独立可检索的表述，不要只是把原句复制三遍。
+
 ## 示例
 
 用户："大哥的 Agnes 配置"
@@ -70,6 +78,14 @@ const INTENT_ANALYSIS_PROMPT = `你是一个查询意图分析助手。请将用
       {"type": "resource", "query": "OpenClaw 部署文档", "confidence": 0.9},
       {"type": "skill", "query": "OpenClaw 部署流程", "confidence": 0.8},
       {"type": "memory", "query": "OpenClaw 部署经验", "confidence": 0.5}
+    ]
+  }
+
+用户："昨天说的那个备份脚本放哪了"
+→ {
+    "intent": "查找备份脚本的位置",
+    "queries": [
+      {"type": "memory", "query": "备份脚本 路径 位置", "confidence": 0.9}
     ]
   }
 
