@@ -168,6 +168,41 @@ describe("consolidate 全链路", () => {
     expect(llm.complete.mock.calls[0][0]).toContain("[user] [F1] 大哥把公司搬到了深圳南山区科技园");
   });
 
+  it("覆盖率补漏：首轮没覆盖到的碎片会单独再问一轮，并标上来源", async () => {
+    const llm = makeLlm({
+      summarize: () => entries([{ content: "大哥把公司搬到了深圳南山区科技园", sourceIds: ["F1"] }]),
+      summarize_topup: () => entries([{ content: "大哥每周三开项目复盘会", sourceIds: ["F1"] }]),
+      merge: () => entries([]),
+      contradiction: () => "{}",
+      scoreBatch: () => "{}",
+      abstract: () => "{}",
+    });
+    const svc = new DreamingService(llm as any);
+
+    const out = await svc.consolidate([frag("f1", "公司搬到深圳"), frag("f2", "每周三复盘会")], []);
+
+    expect(opsOf(llm)).toContain("summarize_topup");
+    // 补漏轮的 prompt 只带没覆盖的那条碎片，且重新编号为 F1
+    const topUpPrompt = llm.complete.mock.calls[1][0] as string;
+    expect(topUpPrompt).toContain("每周三复盘会");
+    expect(topUpPrompt).not.toContain("公司搬到深圳");
+    // 两条记忆分别溯源到 f1、f2
+    expect(out.flatMap(m => m.sourceFragments).sort()).toEqual(["f1", "f2"]);
+  });
+
+  it("覆盖率补漏：模型完全没给 sourceIds 时不额外再问（覆盖情况未知，不当作全丢）", async () => {
+    const llm = makeLlm({
+      summarize: () => entries([{ content: "一条记忆" }]),
+      merge: () => entries([{ content: "一条记忆" }]),
+      contradiction: () => "{}",
+      scoreBatch: () => "{}",
+      abstract: () => "{}",
+    });
+    const svc = new DreamingService(llm as any);
+    await svc.consolidate([frag("f1", "a"), frag("f2", "b")], []);
+    expect(opsOf(llm)).not.toContain("summarize_topup");
+  });
+
   it("评分：按 [序号] 匹配，缺失时回退内容键，越界被夹到 0..10", async () => {
     const contents = ["大哥的公司搬到了深圳南山区科技园", "大哥偏好简洁的中文沟通", "大哥常驻深圳南山区办公室办公"];
     const llm = makeLlm({

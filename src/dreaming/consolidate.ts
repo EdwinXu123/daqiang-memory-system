@@ -208,6 +208,26 @@ export class DreamingService {
       }
     }
 
+    // 覆盖率补漏：sourceIds 能告诉我们哪些碎片一条记忆都没落到，单独补一轮
+    const covered = new Set(entries.flatMap(e => e.sourceIds || []));
+    const hasExplicitSources = entries.some(e => (e.sourceIds || []).length > 0);
+    const uncovered = hasExplicitSources ? fragments.filter(f => !covered.has(f.id)) : [];
+    if (entries.length > 0 && uncovered.length > 0) {
+      const topUpTexts = uncovered.map((f, i) => {
+        const time = new Date(f.timestamp).toLocaleString('zh-CN', { hour12: false });
+        return `[${time}] [${f.from || '未知'}] [F${i + 1}] ${f.content}`;
+      });
+      const topUpPrompt = DREAM_PROMPTS.summarizeTopUp.replace("{fragments}", topUpTexts.join("\n---\n"));
+      const topUpEntries = this.parseMemoryEntries(
+        await this.llmComplete(topUpPrompt, "summarize_topup"),
+        uncovered.map(f => f.id)
+      );
+      if (topUpEntries.length > 0) {
+        entries = entries.concat(topUpEntries);
+        this.eventLogger?.consolidateStep("summarize_topup", 0, `uncovered=${uncovered.length} → +${topUpEntries.length} entries`);
+      }
+    }
+
     const newContents = entries.map(e => e.content);
     let embeddings: (number[] | null)[] = [];
     if (this.embeddingService) {
