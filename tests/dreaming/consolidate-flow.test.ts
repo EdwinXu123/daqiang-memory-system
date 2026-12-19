@@ -164,8 +164,8 @@ describe("consolidate 全链路", () => {
     expect(logger.consolidateStep).toHaveBeenCalledWith("score", expect.any(Number), "input=2 → output=2");
     expect(logger.consolidateEnd).toHaveBeenCalledWith(expect.any(Number), 2, 2, expect.any(Number));
 
-    // 碎片带 [来源] 前缀进 prompt
-    expect(llm.complete.mock.calls[0][0]).toContain("[user] 大哥把公司搬到了深圳南山区科技园");
+    // 碎片带 [来源] [F编号] 前缀进 prompt
+    expect(llm.complete.mock.calls[0][0]).toContain("[user] [F1] 大哥把公司搬到了深圳南山区科技园");
   });
 
   it("评分：按 [序号] 匹配，缺失时回退内容键，越界被夹到 0..10", async () => {

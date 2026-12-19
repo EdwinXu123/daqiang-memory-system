@@ -89,7 +89,7 @@ describe("parseMemoryEntries 解析与容错", () => {
   it("坏 JSON（对象间少逗号）→ 逐条抢救：tags/sourceIds 只留字符串并去重", () => {
     const text = '{"entries": [' +
       '{"content": "大哥的公司搬到了深圳南山区科技园", "tags": ["公司", 123]} ' +
-      '{"content": "大哥偏好简洁的中文沟通", "sourceIds": ["f9", 7]} ' +
+      '{"content": "大哥偏好简洁的中文沟通", "sourceIds": ["f2", "f2", 7]} ' +
       '{"content": "大哥的公司搬到了深圳南山区科技园"}]}';
     const out = svc.parseMemoryEntries(text, ["f1", "f2"]);
 
@@ -99,7 +99,7 @@ describe("parseMemoryEntries 解析与容错", () => {
     ]);
     expect(out[0].tags).toEqual(["公司"]);
     expect(out[0].sourceIds).toEqual(["f1"]);
-    expect(out[1].sourceIds).toEqual(["f9"]);
+    expect(out[1].sourceIds).toEqual(["f2"]);
     expect(out[1].tags).toEqual([]);
   });
 

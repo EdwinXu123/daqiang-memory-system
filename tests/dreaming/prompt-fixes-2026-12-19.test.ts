@@ -144,3 +144,34 @@ describe("contradiction 编号按时间从旧到新", () => {
     expect(i2).toBeLessThan(i3);
   });
 });
+
+describe("summarize 的来源标注支持 F 编号", () => {
+  const ids = ["frag-a", "frag-b", "frag-c"];
+
+  it("F 编号映射成真实碎片 id，编造的编号/ID 被丢掉", () => {
+    const svc = new DreamingService({} as any);
+    const entries = svc.parseMemoryEntries(
+      JSON.stringify({
+        entries: [
+          { content: "大哥把记忆系统迁到了新目录", tags: [], sourceIds: ["F1", "F3", "F9", "made-up-id"] },
+        ],
+      }),
+      ids
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0].sourceIds).toEqual(["frag-a", "frag-c"]);
+  });
+
+  it("真实 id 和 #编号 混用也能解析，且去重", () => {
+    const svc = new DreamingService({} as any);
+    const entries = svc.parseMemoryEntries(
+      JSON.stringify({
+        entries: [
+          { content: "大哥偏好简洁的中文沟通", tags: [], sourceIds: ["frag-b", "#2", "F2"] },
+        ],
+      }),
+      ids
+    );
+    expect(entries[0].sourceIds).toEqual(["frag-b"]);
+  });
+});

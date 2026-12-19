@@ -12,10 +12,12 @@ const MEMORY_JSON_SCHEMA = `请只返回 JSON 格式，不要包含其他文字�
   "entries": [
     {
       "content": "记忆内容（2-4句话）",
-      "tags": ["标签1", "标签2"]
+      "tags": ["标签1", "标签2"],
+      "sourceIds": ["F1", "F3"]
     }
   ]
-}`;
+}
+sourceIds 填这条记忆主要依据的碎片编号（碎片前的 F 编号）；没有明确依据就留空数组。`;
 
 /**
  * JSON Schema for merge output

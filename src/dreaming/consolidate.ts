@@ -178,11 +178,11 @@ export class DreamingService {
       return [];
     }
 
-    // 每条碎片标上时间+来源，不相关对话自然分开
-    const fragmentTexts = fragments.map(f => {
+    // 每条碎片标上时间+来源+批次编号（F1、F2…），模型可用编号标注来源
+    const fragmentTexts = fragments.map((f, i) => {
       const time = new Date(f.timestamp).toLocaleString('zh-CN', { hour12: false });
       const from = f.from || '未知';
-      return `[${time}] [${from}] ${f.content}`;
+      return `[${time}] [${from}] [F${i + 1}] ${f.content}`;
     });
     const prompt = DREAM_PROMPTS.summarize
       .replace("{fragments}", fragmentTexts.join("\n---\n"));
@@ -672,6 +672,33 @@ export class DreamingService {
   }
 
   /**
+   * 把模型返回的来源标注解析成真实碎片 id：
+   * - 真实 id → 原样保留（必须在本批内，编造的 id 会污染溯源）
+   * - F3 / #3 / 3 这类批次编号 → 映射到本批第 3 条碎片
+   * 去重后返回。
+   */
+  private resolveSourceIds(raw: unknown, sourceIds: string[]): string[] {
+    if (!Array.isArray(raw)) return [];
+    const allowed = new Set(sourceIds);
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") continue;
+      let id: string | undefined;
+      if (allowed.has(item)) {
+        id = item;
+      } else {
+        const m = /^[#Ff]?(\d+)$/.exec(item.trim());
+        if (m) {
+          const n = Number(m[1]);
+          if (n >= 1 && n <= sourceIds.length) id = sourceIds[n - 1];
+        }
+      }
+      if (id) out.push(id);
+    }
+    return Array.from(new Set(out));
+  }
+
+  /**
    * 解析 LLM 返回的记忆条目（核心函数）
    */
   parseMemoryEntries(text: string, sourceIds: string[]): MemoryEntry[] {
@@ -685,12 +712,9 @@ export class DreamingService {
           if (!e || typeof e !== "object") return null;
           let inferredSourceIds: string[] = [];
           if (e.sourceIds && Array.isArray(e.sourceIds) && e.sourceIds.length > 0) {
-            // 只接受本批真实存在的 id，并去重：模型编造的 id 会污染溯源，
+            // 只接受本批真实存在的 id 或 F 编号：模型编造的 id 会污染溯源，
             // 还会让真实来源碎片失去 TTL 豁免（180 天后被过期、270 天后物理删除）。
-            const allowed = new Set(sourceIds);
-            inferredSourceIds = Array.from(new Set(
-              e.sourceIds.filter((id: unknown): id is string => typeof id === "string" && allowed.has(id))
-            ));
+            inferredSourceIds = this.resolveSourceIds(e.sourceIds, sourceIds);
           }
           if (inferredSourceIds.length === 0 && sourceIds.length === parsed.entries!.length) {
             // 只有条数一一对应时按下标分配才说得通；条数不同时宁可为空，也不要张冠李戴
@@ -717,7 +741,7 @@ export class DreamingService {
       const withSources = salvaged.map((e, i) => ({
         ...e,
         sourceIds: e.sourceIds && e.sourceIds.length > 0
-          ? e.sourceIds
+          ? this.resolveSourceIds(e.sourceIds, sourceIds)
           : (sourceIds.length === salvaged.length ? [sourceIds[i]] : []),
       }));
       return this.filterValidEntries(withSources);
