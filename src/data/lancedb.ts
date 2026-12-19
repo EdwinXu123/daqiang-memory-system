@@ -737,33 +737,54 @@ export class LanceDBClient {
 
   private async initResourceTable(): Promise<void> {
     const tableName = "resources";
+
+    let existing: Table | null = null;
     try {
-      this.tables.set(tableName, await this.conn!.openTable(tableName));
-      console.log(`[LanceDB] Opened existing table: ${tableName}`);
+      existing = await this.conn!.openTable(tableName);
     } catch (e) {
       if (!isTableNotFound(e)) throw e;
-      console.log(`[LanceDB] Creating table: ${tableName}`);
-      const { makeArrowTable } = await import("@lancedb/lancedb");
-      const schema = this.buildResourceSchema();
-      const dummyData = [{
-        id: "00000000-0000-0000-0000-000000000000",
-        title: "x",
-        url: "",
-        content: "x",
-        embedding: new Array(1024).fill(0),
-        score: 0.5,
-        tags: ["x"],
-        resourceType: "doc",
-        sourcePath: "",
-        createdAt: BigInt(0),
-        updatedAt: BigInt(0),
-      }];
-      // 必须带显式 schema 建表：否则 tags 会被推断成 Utf8，ResourceStore 写数组时直接报错
-      const table = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema }));
-      await table.delete("id = '00000000-0000-0000-0000-000000000000'");
-      this.tables.set(tableName, table);
-      console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
     }
+
+    if (existing) {
+      // 老库的 resources 表可能是早期 5 列版本：直接 add 会报
+      // "Table and inner RecordBatch schemas must be equivalent"，写入全失败。
+      const have = new Set((await existing.schema()).fields.map((f) => f.name));
+      const missing = this.buildResourceSchema().fields.map((f) => f.name).filter((n) => !have.has(n));
+      if (missing.length === 0) {
+        this.tables.set(tableName, existing);
+        console.log(`[LanceDB] Opened existing table: ${tableName}`);
+        return;
+      }
+      const rows = await existing.countRows();
+      if (rows > 0) {
+        // 有数据不擅自重建，先把问题喊出来
+        throw new Error(`resources 表缺列 [${missing.join(", ")}] 且有 ${rows} 行数据，需先迁移`);
+      }
+      await this.conn!.dropTable(tableName);
+      console.log(`[LanceDB] resources 表结构过旧且为空（缺 [${missing.join(", ")}]），已重建`);
+    }
+
+    console.log(`[LanceDB] Creating table: ${tableName}`);
+    const { makeArrowTable } = await import("@lancedb/lancedb");
+    const schema = this.buildResourceSchema();
+    const dummyData = [{
+      id: "00000000-0000-0000-0000-000000000000",
+      title: "x",
+      url: "",
+      content: "x",
+      embedding: new Array(1024).fill(0),
+      score: 0.5,
+      tags: ["x"],
+      resourceType: "doc",
+      sourcePath: "",
+      createdAt: BigInt(0),
+      updatedAt: BigInt(0),
+    }];
+    // 必须带显式 schema 建表：否则 tags 会被推断成 Utf8，ResourceStore 写数组时直接报错
+    const table = await this.conn!.createTable(tableName, makeArrowTable(dummyData, { schema }));
+    await table.delete("id = '00000000-0000-0000-0000-000000000000'");
+    this.tables.set(tableName, table);
+    console.log(`[LanceDB] Table ${tableName} created with explicit schema`);
 
     // 资源表也有 embedding 列，行数够了就建向量索引（不足 256 行会自动跳过）
     await this.createVectorIndex(tableName, "embedding");
