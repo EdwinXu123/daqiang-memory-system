@@ -145,7 +145,7 @@ export class LanceDBClient {
       new Field("agent", new Utf8(), false),
       new Field("is_expired", new Bool(), false),
       // 失败重试：失败计数 + 下次可重试时间（毫秒时间戳，0=立即可试）
-      new Field("dream_attempts", new Int32(), false),
+      new Field("dream_attempts", new Int64(), false),
       new Field("dream_retry_after", new Int64(), false),
     ]);
   }

@@ -123,7 +123,7 @@ export class FragmentStore {
       new Field("is_failed", new Bool(), false),
       new Field("agent", new Utf8(), false),
       new Field("is_expired", new Bool(), false),
-      new Field("dream_attempts", new Int32(), false),
+      new Field("dream_attempts", new Int64(), false),
       new Field("dream_retry_after", new Int64(), false),
     ]);
 
@@ -182,7 +182,7 @@ export class FragmentStore {
         new Field("is_failed", new Bool(), false),
         new Field("agent", new Utf8(), false),
         new Field("is_expired", new Bool(), false),
-        new Field("dream_attempts", new Int32(), false),
+        new Field("dream_attempts", new Int64(), false),
         new Field("dream_retry_after", new Int64(), false),
       ]);
       const arrowTbl = makeArrowTable(entries, { schema: fragSchema });
