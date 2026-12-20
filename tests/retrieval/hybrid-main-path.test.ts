@@ -93,6 +93,17 @@ describe("HybridRetrieval.retrieve 主路径", () => {
     expect(f.calls).toMatchObject({ l2vec: 1, l3: 1, l4: 1, l1: 1 });
   });
 
+  it("fusionMode=rrf：按名次融合，两条列表都为 0 的结果不参与", async () => {
+    const f = buildFakes();
+    const out = await make(f).retrieve("网盘 部署", { useBM25: false, limit: 10, fusionMode: "rrf" });
+
+    const ids = out.map(r => r.id);
+    expect(ids).toContain("m1"); // 向量列表命中
+    expect(ids).toContain("a1"); // 关键词列表命中
+    // m2 两条列表都没进（向量分 0、关键词分 0），加权和模式下靠 0.35 的分数存在，RRF 下不参与
+    expect(out.find(r => r.content === "L2 内容：回答要简洁")).toBeUndefined();
+  });
+
   it("默认 minScore 会过滤掉向量分太低的 L2 结果（同 id 只剩 L4 兜底副本）", async () => {
     const f = buildFakes();
     const out = await make(f).retrieve("网盘 部署", { useBM25: false, limit: 10 });

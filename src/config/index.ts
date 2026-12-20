@@ -35,6 +35,10 @@ export interface Config {
     vectorWeight: number;
     keywordWeight: number;
     mmrLambda: number;
+    minScore?: number;
+    fusionMode?: "weighted" | "rrf";
+    l4Fallback?: "auto" | "always" | "off";
+    llmRerank?: "off" | "auto";
     useBM25?: boolean;
   };
   dreaming: {
@@ -84,6 +88,10 @@ function buildDefaultConfig(): Config {
       vectorWeight: 0.7,
       keywordWeight: 0.3,
       mmrLambda: 0.5,
+      minScore: 0.5,
+      fusionMode: "weighted",
+      l4Fallback: "auto",
+      llmRerank: "auto",
       useBM25: true
     },
     dreaming: {

@@ -262,10 +262,11 @@ export class ArchiveStore {
       : [];
     const archives = this.parseArchives(vectorResults);
     
-    // 2. 计算向量分数（从索引结果获取，已排序）
-    const withVectorScore = archives.map((archive, index) => ({
+    // 2. 计算向量分数：用真实余弦相似度，而不是按名次编的 1 - i/n
+    //    （名次分和「有多像」无关，会让 MMR/阈值/跨层合并全按错误的分数算）
+    const withVectorScore = archives.map((archive) => ({
       ...archive,
-      vectorScore: 1 - (index / (archives.length || 1)),
+      vectorScore: this.cosineSimilarity(queryEmbedding, archive.embedding ?? []),
       bm25Score: 0
     }));
 
@@ -342,6 +343,19 @@ export class ArchiveStore {
   }
 
   private parseEmbedding = parseEmbedding;
+
+  /** 余弦相似度；维度不一致或空向量返回 0 */
+  private cosineSimilarity(a: number[], b: number[]): number {
+    if (!a.length || a.length !== b.length) return 0;
+    let dot = 0, na = 0, nb = 0;
+    for (let i = 0; i < a.length; i++) {
+      dot += a[i] * b[i];
+      na += a[i] * a[i];
+      nb += b[i] * b[i];
+    }
+    if (na === 0 || nb === 0) return 0;
+    return dot / (Math.sqrt(na) * Math.sqrt(nb));
+  }
 
   /**
    * 归一化 LanceDB FTS 分值到 0-1 之间

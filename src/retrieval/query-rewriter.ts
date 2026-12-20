@@ -12,6 +12,8 @@
 export interface RewrittenQuery {
   original: string;
   rewritten: string;
+  /** 只去掉口语废话后的查询，不含同义词展开：给 embedding 用 */
+  semantic: string;
   keywords: string[];
   strategies: string[];
 }
@@ -86,7 +88,9 @@ export class QueryRewriter {
 
     // Step 1: 去口语化
     for (const p of ORAL_PATTERNS) {
-      const next = result.replace(p.regex, p.replace).trim();
+      // 用空格替换而不是空串：「我之前那个 Hugo 课程网站」直接删会粘成「我Hugo」，
+      // 多出来的粘连词会作为整体进入 bigram 分词，等于造了一个不存在的词。
+      const next = result.replace(p.regex, " ").replace(/\s+/g, " ").trim();
       if (next !== result) {
         result = next;
         strategies.push(p.name);
@@ -96,6 +100,10 @@ export class QueryRewriter {
     if (!result) {
       result = query.trim();
     }
+
+    // 同义词展开前先留一份干净查询：|config|settings 这类 OR 串对 BM25 有用，
+    // 但塞进 embedding 会把语义拉偏（实测「SSH 服务|service|daemon|server」）。
+    const semantic = result;
 
     // Step 2: 同义词替换
     // 长词优先 + 占位符，避免短词的展开插进长词中间：
@@ -122,6 +130,7 @@ export class QueryRewriter {
     return {
       original: query,
       rewritten: result,
+      semantic,
       keywords,
       strategies,
     };

@@ -100,10 +100,15 @@ describe("ArchiveStore - Integration", () => {
     await t.archive.add({ ...opts(undefined, "二号记忆"), embedding: unitEmbedding(1) });
 
     // 新建的归档表 embedding 被推断成 List<Float64>，LanceDB 不认作向量列（真库待查），
-    // 这里用假表驱动打分/排序逻辑本身
+    // 这里用假表驱动打分/排序逻辑本身。向量分是真实余弦相似度：
+    // 与查询完全同向 → 1；与查询斜交 → 约 0.707；与查询正交 → 0（会被 combinedScore > 0 滤掉）
+    const half = new Array(1024).fill(0);
+    half[0] = Math.SQRT1_2;
+    half[1] = Math.SQRT1_2;
     const rows = [
       { id: "m1", content: "一号记忆", embedding: JSON.stringify(unitEmbedding(0)), score: 2, demotedAt: 1, lastReferenced: 1, nextReviewAt: 1, sourceFragments: "[]" },
-      { id: "m2", content: "二号记忆", embedding: JSON.stringify(unitEmbedding(1)), score: 2, demotedAt: 1, lastReferenced: 1, nextReviewAt: 1, sourceFragments: "[]" },
+      { id: "m2", content: "二号记忆", embedding: JSON.stringify(half), score: 2, demotedAt: 1, lastReferenced: 1, nextReviewAt: 1, sourceFragments: "[]" },
+      { id: "m3", content: "正交记忆", embedding: JSON.stringify(unitEmbedding(1)), score: 2, demotedAt: 1, lastReferenced: 1, nextReviewAt: 1, sourceFragments: "[]" },
     ];
     (t.archive as any).db.getArchiveTable = async () => ({
       vectorSearch: () => ({ limit: () => ({ toArray: async () => rows }) }),
@@ -111,8 +116,9 @@ describe("ArchiveStore - Integration", () => {
     });
 
     const res = await t.archive.search(unitEmbedding(0), "");
-    expect(res).toHaveLength(2);
+    expect(res).toHaveLength(2); // 正交的那条余弦为 0，不返回
     expect(res[0].content).toBe("一号记忆");
+    expect(res[0].vectorScore).toBeCloseTo(1);
     expect(res[0].vectorScore).toBeGreaterThan(res[1].vectorScore);
     expect(res.every(r => r.bm25Score === 0)).toBe(true);
     expect((res[0] as any).combinedScore).toBeCloseTo(res[0].vectorScore * 0.7);

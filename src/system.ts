@@ -26,6 +26,7 @@ import { isDuplicateContent } from "./utils/content-normalize";
 import { HybridRetrieval, MemoryWithSummary } from "./retrieval/hybrid";
 import { TraceableHybridRetrieval } from "./retrieval/traceable-retrieval";
 import { MMRReranker } from "./retrieval/rerank";
+import type { Memory } from "./data/memory";
 import { DreamLoop } from "./dreaming/dreamloop";
 import { DreamingService } from "./dreaming/consolidate";
 import { DreamEventLogger } from "./utils/event-logger";
@@ -159,6 +160,9 @@ export class MemorySystem {
   private eventStore: EventStore;
   private eventExtractor: any; // EventExtractor - lazy loaded to avoid circular deps
   private llmClient: OpenClawLLM;
+  /** LLM 重排的熔断状态：连续失败后暂停一段时间，避免每题都白等超时 */
+  private llmRerankFailures = 0;
+  private llmRerankDisabledUntil = 0;
   private dreamLoop: DreamLoop;
   private cronScheduler: CronScheduler;
   private config: Config;
@@ -407,7 +411,12 @@ export class MemorySystem {
         target_type: targetType,
         include_abstract: includeSummary,
         include_overview: includeSummary,
-        mmrLambda: this.config.retrieval.mmrLambda
+        mmrLambda: this.config.retrieval.mmrLambda,
+        vectorWeight: this.config.retrieval.vectorWeight,
+        keywordWeight: this.config.retrieval.keywordWeight,
+        minScore: this.config.retrieval.minScore,
+        fusionMode: this.config.retrieval.fusionMode,
+        l4Fallback: this.config.retrieval.l4Fallback
       });
 
       // 2. 查询向量：复用检索层刚算过的那个，同一次检索只 embed 一次
@@ -418,7 +427,15 @@ export class MemorySystem {
       const signalStatsMap = await this.signalStore.getSignalStatsBatch(resultIds); // 用批量查询替代 N 次串行查询,降低检索延迟
 
       // 4. MMR 重排序(含 recency)
-      const reranked = this.reranker.rerank(results, queryEmbedding, limit, signalStatsMap);
+      // 候选多于 limit 时先让 LLM 按语义挑一遍：MMR 只看向量相似度，
+      // 分不清「话题相近」和「真的回答了问题」。LLM 失败/超时自动退回 MMR，不会更差。
+      let reranked = this.reranker.rerank(results, queryEmbedding, limit, signalStatsMap);
+      if (this.config.retrieval.llmRerank !== "off" && results.length > limit) {
+        const llmOrdered = await this.llmRerank(query, results, limit).catch(() => null);
+        if (llmOrdered) {
+          reranked = llmOrdered;
+        }
+      }
 
       // 5. 记录召回信号(各层记各层的 ID,过滤 L1 章节标题)
       if (reranked.length > 0) {
@@ -471,6 +488,80 @@ export class MemorySystem {
       // 本次检索里若有 L3 恢复 / L4 晋级，统一在这里同步一次 L1（最多一次全量重建）
       await this.flushLayer1IfDirty();
     }
+  }
+
+  /**
+   * LLM 语义重排：把融合检索的候选交给模型，按「是否真的回答了问题」排序。
+   *
+   * 为什么需要：MMR 的相关性只看 query 与记忆摘要的向量余弦，话题相近但没给答案
+   * 的记忆会和真正的答案拿到差不多的分。实测评估集里正确条目经常排在 10-35 名。
+   *
+   * 失败语义：超时、模型报错、输出解析不了、返回空 → 一律返回 null，
+   * 调用方退回 MMR 的排序，绝不比不开这一层更差。
+   */
+  private async llmRerank(query: string, candidates: Memory[], limit: number): Promise<Memory[] | null> {
+    // 熔断：模型连续失败时不要每题都白等一次超时
+    if (Date.now() < this.llmRerankDisabledUntil) return null;
+    const pool = candidates.slice(0, Math.min(candidates.length, Math.max(limit * 2, 20)));
+    if (pool.length <= 1) return null;
+
+    const lines = pool.map((m, i) => {
+      const text = String(m.content ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+      return `[${i + 1}] ${text}`;
+    }).join("\n");
+
+    const prompt = `你在为记忆库做检索重排。用户问题：
+<<<${query}>>>
+
+候选记忆（编号 + 内容）：
+${lines}
+
+选出最能回答这个问题的记忆，按相关程度从高到低。判断标准：
+- 直接回答了问题，或包含问题要的具体事实（数字、版本号、路径、命令、结论、原因）→ 排最前
+- 只是话题相近、但没给出答案 → 排后面
+- 完全无关 → 不要选
+
+只输出一个 JSON 数组，元素是编号，最多 ${limit} 个，例如 [3,1,7]。不要输出任何解释。`;
+
+    // 检索是交互路径，不能等 LLM 的 300 秒默认超时；超时就当没这层
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000));
+    const call = this.llmClient.complete(prompt, "retrieve_rerank").catch(() => null);
+    const raw = await Promise.race([call, timeout]);
+    if (!raw) {
+      this.llmRerankFailures++;
+      if (this.llmRerankFailures >= 2) {
+        this.llmRerankDisabledUntil = Date.now() + 60_000;
+        this.llmRerankFailures = 0;
+      }
+      return null;
+    }
+
+    const m = String(raw).match(/\[[\s\d,]*\]/);
+    if (!m) return null;
+    let nums: unknown;
+    try { nums = JSON.parse(m[0]); } catch { return null; }
+    if (!Array.isArray(nums)) return null;
+
+    const picked: Memory[] = [];
+    const seen = new Set<number>();
+    for (const n of nums) {
+      const idx = Number(n);
+      if (!Number.isInteger(idx) || idx < 1 || idx > pool.length || seen.has(idx)) continue;
+      seen.add(idx);
+      picked.push(pool[idx - 1]);
+      if (picked.length >= limit) break;
+    }
+    if (picked.length === 0) return null;
+
+    // 模型只挑了几条时，用原顺序的剩余候选补齐，保持返回数量稳定
+    if (picked.length < limit) {
+      for (const c of candidates) {
+        if (picked.length >= limit) break;
+        if (!picked.includes(c)) picked.push(c);
+      }
+    }
+    this.llmRerankFailures = 0;
+    return picked;
   }
 
   /**

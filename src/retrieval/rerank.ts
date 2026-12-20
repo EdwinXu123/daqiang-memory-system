@@ -55,7 +55,7 @@ export class MMRReranker {
     this.options = {
       lambda: options.lambda ?? 0.5,
       limit: options.limit ?? 10,
-      recencyWeight: options.recencyWeight ?? 0.3,
+      recencyWeight: options.recencyWeight ?? 0,
       recencyHalfLifeDays: options.recencyHalfLifeDays ?? 14
     };
   }
@@ -135,9 +135,12 @@ export class MMRReranker {
         const memory = remaining[i];
 
         // 相关性分数：与查询的相似度；没有可用向量时退回记忆自身评分（0-10 → 0-1）
-        const relevance = hasUsableEmbedding(memory.embedding)
-          ? cosineSimilarity(queryEmbedding, memory.embedding)
-          : Math.min(1, Math.max(0, (memory.score ?? 0) / 10));
+        // 精确标识符命中的 L4 原文：逐字子串匹配比向量相似度更硬，直接满分
+        const relevance = (memory as any).exactMatch
+          ? 1
+          : hasUsableEmbedding(memory.embedding)
+            ? cosineSimilarity(queryEmbedding, memory.embedding)
+            : Math.min(1, Math.max(0, (memory.score ?? 0) / 10));
 
         // 多样性分数：与已选结果的最大不相似度
         let diversity = 1;

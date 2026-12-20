@@ -26,6 +26,8 @@ export interface RetrievalOptions {
   include_abstract?: boolean; // 是否包含 L0 摘要（默认 true）
   include_overview?: boolean; // 是否包含 L1 概览（默认 true）
   mmrLambda?: number;       // MMR 相关性权重（默认 0.5，来自 config.retrieval.mmrLambda）
+  fusionMode?: "weighted" | "rrf"; // 融合方式：加权和（默认）或倒数名次融合
+  l4Fallback?: "auto" | "always" | "off"; // L4 兜底触发方式（默认 auto：主力结果不足时）
 }
 
 /**
@@ -116,7 +118,7 @@ export class HybridRetrieval {
     let queryEmbedding: number[];
     let hasQueryEmbedding = true;
     try {
-      queryEmbedding = await this.embeddingService.embed(rewritten.rewritten);
+      queryEmbedding = await this.embeddingService.embed(rewritten.semantic || rewritten.rewritten);
     } catch (error) {
       console.warn(`[HybridRetrieval] embedding 失败，退化为纯关键词检索: ${(error as Error).message}`);
       queryEmbedding = new Array(1024).fill(0);
@@ -130,13 +132,28 @@ export class HybridRetrieval {
     // 按类型过滤时 L4 兜底不能参与：碎片没有 type 字段，混进来就是错类型的结果
     const typeFilter = this.typeFilterOf(opts);
     let fallbackResults: MemoryWithSummary[] = [];
+    // 精确标识符兜底：用户直接打出哈希 / IP / 路径 / 版本号时，这些串在 L4 原文里是逐字存在的，
+    // 向量检索却常被整段对话稀释掉。这条路不看相似度，直接按子串找。
+    let exactResults: MemoryWithSummary[] = [];
+    if (this.fragmentStore && !typeFilter) {
+      const exactTokens = this.extractExactTokens(rewritten.semantic || query);
+      if (exactTokens.length > 0) {
+        exactResults = await this.searchLayer4ExactTokens(exactTokens, Math.min(5, opts.limit!));
+      }
+    }
     // 只在主力结果不足时兜底：否则每次查询都多两次 L4 全表扫描，
     // 且 L4 原始碎片的分数会和精选记忆混在同一尺度里排序。
-    if (this.fragmentStore && !typeFilter && mainResults.length < opts.limit!) {
-      fallbackResults = await this.searchLayer4Fallback(rewritten.rewritten, queryEmbedding, opts.limit! - mainResults.length);
+    // 可用 opts.l4Fallback 强制 always / off 来做对照实验。
+    const fallbackMode = opts.l4Fallback ?? "auto";
+    const wantFallback =
+      fallbackMode === "always" ||
+      (fallbackMode === "auto" && mainResults.length < opts.limit!);
+    if (this.fragmentStore && !typeFilter && wantFallback) {
+      const quota = Math.max(1, opts.limit! - mainResults.length);
+      fallbackResults = await this.searchLayer4Fallback(rewritten.rewritten, queryEmbedding, quota);
     }
 
-    const merged = this.mergeWithFallback(mainResults, fallbackResults);
+    const merged = this.mergeWithFallback(mainResults, [...exactResults, ...fallbackResults]);
     const boosted = this.boostL4Results(merged, rewritten.rewritten, queryEmbedding);
     const reranked = this.mmrRerank(boosted, queryEmbedding, opts.limit!, opts.mmrLambda ?? 0.5);
 
@@ -237,6 +254,65 @@ export class HybridRetrieval {
       }));
     } catch (error) {
       console.error("[HybridRetrieval] Layer 4 fallback failed:", error);
+      return [];
+    }
+  }
+
+  /**
+   * 从查询里挑出「逐字可匹配」的标识符：哈希、IP、路径、版本号、命令名。
+   *
+   * 只认同时满足「长度 >= 4」和「带数字或分隔符」的英文/数字串：
+   * 普通英文单词（OpenClaw、Puppeteer）交给正常的混合检索，这里不掺和。
+   */
+  private extractExactTokens(query: string): string[] {
+    const raw = query.match(/[A-Za-z0-9][A-Za-z0-9._:\/?=+@-]*/g) ?? [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const t of raw) {
+      const token = t.replace(/[.:/?=+@_-]+$/, "");
+      if (token.length < 4) continue;
+      if (!/[0-9]/.test(token) && !/[._:\/?=+@-]/.test(token)) continue;
+      const key = token.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(token);
+      // 路径再补一个末段：原文里常只写了项目名（hindsight），没有整条路径
+      if (token.includes("/")) {
+        const leaf = token.split("/").filter(Boolean).pop() ?? "";
+        if (leaf.length >= 4 && !seen.has(leaf.toLowerCase())) {
+          seen.add(leaf.toLowerCase());
+          out.push(leaf);
+        }
+      }
+      if (out.length >= 5) break;
+    }
+    return out;
+  }
+
+  /**
+   * 在 L4 原文里按精确子串找（不走向量）
+   */
+  private async searchLayer4ExactTokens(tokens: string[], limit: number): Promise<Memory[]> {
+    try {
+      const fragments = await this.fragmentStore.searchByKeywords(tokens, limit);
+      if (process.env.DEBUG_EXACT) console.log('[exact]', tokens, '->', fragments.length);
+      return fragments.map((f: any) => ({
+        id: f.id,
+        content: f.content,
+        embedding: f.embedding ?? [],
+        score: 1,
+        tags: f.tags ?? [],
+        createdAt: f.timestamp,
+        updatedAt: f.timestamp,
+        sourceFragments: [],
+        layer: 4,
+        agent: f.agent ?? "unknown",
+        from: f.from ?? "",
+        isFailed: f.isFailed ?? false,
+        exactMatch: true
+      }));
+    } catch (error) {
+      console.warn(`[HybridRetrieval] L4 exact-token search failed: ${(error as Error).message}`);
       return [];
     }
   }
@@ -367,6 +443,23 @@ export class HybridRetrieval {
     const vw = opts.vectorWeight ?? 0.7;
     const kw = opts.keywordWeight ?? 0.3;
     const minScore = opts.minScore ?? 0.5;
+
+    if ((opts.fusionMode ?? "weighted") === "rrf") {
+      // RRF（倒数名次融合）：只看两条检索各自的名次，不看分数绝对值，
+      // 避免「向量名次分」和「BM25 相对分」量纲不同导致加权和失真。
+      const K = 60;
+      const rrf = new Map<string, number>();
+      const byVec = [...results].filter(r => r.vectorScore > 0).sort((a, b) => b.vectorScore - a.vectorScore);
+      const byBm = [...results].filter(r => r.bm25Score > 0).sort((a, b) => b.bm25Score - a.bm25Score);
+      byVec.forEach((r, i) => rrf.set(r.id, (rrf.get(r.id) ?? 0) + 1 / (K + i + 1)));
+      byBm.forEach((r, i) => rrf.set(r.id, (rrf.get(r.id) ?? 0) + 1 / (K + i + 1)));
+      const maxRrf = 2 / (K + 1); // 两条列表都排第一时的上限，用于归一到 0-1
+      return results
+        .filter(r => rrf.has(r.id))
+        .map(r => ({ ...r, combinedScore: (rrf.get(r.id) ?? 0) / maxRrf }))
+        .sort((a, b) => b.combinedScore - a.combinedScore)
+        .slice(0, opts.limit! * 2);
+    }
 
     return results
       .map(r => ({
@@ -673,12 +766,18 @@ export class HybridRetrieval {
         const m = remaining[i];
 
         let relevance = 0;
+        // 精确标识符命中的 L4 原文：子串逐字匹配比任何相似度都硬，直接给满分
+        if ((m as any).exactMatch) {
+          relevance = 1;
+        }
         // 融合分（向量+关键词）比单一 cosine 更能代表相关性，有就优先用
         const combined = (m as any).combinedScore;
-        if (typeof combined === 'number') {
-          relevance = combined;
-        } else if (m.embedding && m.embedding.length > 0) {
-          relevance = this.cosineSimilarity(queryEmbedding, m.embedding);
+        if (!(m as any).exactMatch) {
+          if (typeof combined === 'number') {
+            relevance = combined;
+          } else if (m.embedding && m.embedding.length > 0) {
+            relevance = this.cosineSimilarity(queryEmbedding, m.embedding);
+          }
         }
         // L1 段落没有向量（全 0），用 BM25 分做兜底（分数上限约 10）
         if (relevance === 0 && m.layer === 1 && typeof m.score === 'number') {
