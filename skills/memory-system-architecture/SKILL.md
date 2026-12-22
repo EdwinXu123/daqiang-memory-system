@@ -601,19 +601,19 @@ node bin/ov.js invalidated         # 列出已失效的记忆
 
 **⚠️ 正则别写宽**：第一版把「占位符」「未包含…信息」「测试文本」写进拦截词，误杀了真实技术结论（如「LanceDB 建表需要 dummyData，空字符串作为占位符」）。**只拦模型表明"无法提炼"的句式，不要拦正常内容里出现的名词。**
 
-**配套清理脚本**（默认只报告，加 `--delete` 才删，自动备份到 `data/*_backup_*.json`）：
+**配套清理脚本（已从仓库移除）**：`cleanup-junk.js` / `cleanup-test-fragments.js` 是一次性脚本，2026-12-15 的 `942b0fd` 已把它们连同其它诊断脚本从 `scripts/` 删掉（现在只留 backup / optimize-db / dedupe-fragments-v2 / redream-all / signal-report / smoke-db-copy）。要临时用就从 git 历史取：
 ```bash
-node scripts/cleanup-junk.js              # L2 垃圾记忆
-node scripts/cleanup-junk.js --delete
-node scripts/cleanup-test-fragments.js    # L4 测试碎片（垃圾的源头）
-node scripts/cleanup-test-fragments.js --delete
+cd ~/Project/memory-system
+git show 942b0fd^:scripts/cleanup-junk.js > scripts/cleanup-junk.js      # 随时可删
+node scripts/cleanup-junk.js            # 只报告
+node scripts/cleanup-junk.js --delete   # 确认才删
 ```
 
 **⚠️ 第二个回流路径：L3 归档层（2026-10-24 发现）**
 
 清完 L2 后壳还会回来——因为 `restoreFromLayer3()`（检索命中归档记忆时恢复回 L2）原样搬运 content，而 `archived_memory` 里也存着大量壳（实测 308 条中 81 条）。已在 `restoreFromLayer3()` 加同样的剥壳。
 
-清洗归档层：`node scripts/cleanup-json-shell.js --l3 --apply`（注意归档表没有 `createdAt`/`abstract` 列，查询只能 select `id, content, score`）。
+清洗归档层：`node scripts/cleanup-json-shell.js --l3 --apply`（脚本已随 `942b0fd` 移除，取法见上；注意归档表没有 `createdAt`/`abstract` 列，查询只能 select `id, content, score`）。
 
 **剥壳函数**：`src/system.ts` 导出 `unwrapJsonText(raw)` —— 只认「整段就是一个 JSON」，半截/畸形返回 `null` 让调用方保留原文（绝不因解析失败丢数据）。支持：标准壳、嵌套 facts 数组（多条用；连接）、`message`/`summary` 等字段、集合写法 `{"只有内容"}`、双层转义引号；拒绝：flag 型 `{"x": true}`、纯标识符（`check_status`）、短于 5 字的内容。单测：`node scripts/test-unwrap-json.js`。
 
@@ -720,7 +720,7 @@ node scripts/cleanup-test-fragments.js --delete
 
 ### 7. 零向量污染（低危，机制隐患）
 
-**2026-12-15 起不再产生新污染**：`embedBatch` 单条失败先重试一次，仍失败返回 `null` 而不是零向量；consolidate 的合并路径遇到 null 直接抛错跳过本轮，`ensureEmbeddings` 遇到 null 保留原样。之前的老数据仍在：raw_fragments 4/12052、refined_memory 7/1014、archived_memory 10/308（多为测试数据）。排查脚本：`node scripts/check-zero-vectors.js`。
+**2026-12-15 起不再产生新污染**：`embedBatch` 单条失败先重试一次，仍失败返回 `null` 而不是零向量；consolidate 的合并路径遇到 null 直接抛错跳过本轮，`ensureEmbeddings` 遇到 null 保留原样。之前的老数据仍在：raw_fragments 4/12052、refined_memory 7/1014、archived_memory 10/308（多为测试数据）。排查脚本 `scripts/check-zero-vectors.js` 已随 `942b0fd` 移除（取法见上「配套清理脚本」）；一句话检查法：读每张表的 `embedding` 列，统计 `arr.every(x => x === 0)` 的行数。
 
 零向量为什么必须杜绝：记录照样入库但向量全 0，向量检索永远搜不到，而且没有标记字段，事后无法识别。
 
@@ -811,7 +811,10 @@ grep "Incoming POST /v1/chat/completions" ~/.omlx/logs/server.log | tail -3 | cu
 1. **三个服务活着**：`lsof -nP -iTCP:28789 -sTCP:LISTEN`（oMLX embedding）+ `lsof -nP -iTCP:18789 -sTCP:LISTEN`（OpenClaw gateway）+ `ps aux | grep "handler.js" | grep -v grep`（save-fragment hook）。全活才谈得上系统正常。
 2. **今天 Dream Loop 跑了没**：`ls -t data/dream_events_*.csv | head -1` 看今天日期那份，`tail` 里有 `process_start`…`process_end ... exit code 0`。
 3. **碎片断流没**：按 `agent` 分组取最新 `timestamp` 分别判断（碎片是双通道，见「碎片写入双钩子对照」）——某 agent 的碎片停在它最后一次对话是**正常的**；断流 = 相对该 agent 最后一次真实对话的间隔异常，别拿「几分钟内」硬套。直连库读用 `const { connect } = require('@lancedb/lancedb')`（0.10 没有 `open()`），完整脚本见下方「直连 LanceDB 的 API 与库路径陷阱」。
-4. **残留/垃圾（只报告）**：`node scripts/cleanup-junk.js`（L2 垃圾记忆）+ `node scripts/cleanup-test-fragments.js`（L4 测试碎片），默认只报命中数，确认才加 `--delete`。
+4. **残留/垃圾（直接查库，旧清理脚本已删）**：
+   - `fragment_signals` 孤儿：`fragmentId` 不在 `raw_fragments` 里的行数（2026-12-22 清过 12701 条孤儿，剩 342 条；删法见 `references/` 或按 `fragmentId IN (...)` 分批 `table.delete()`）
+   - L2/L3 垃圾记忆（UUID 标题壳等）：临时取回 `git show 942b0fd^:scripts/cleanup-junk.js` 跑一遍（只报告）
+   - 零向量行数：三张表读 `embedding` 列数全 0 的行（2026-12-22 实测 L2 0 条）
 
 **raw_fragments 真实列**：`id, content, embedding, sessionId, from, timestamp, tags, is_dreamed, is_failed, agent, is_expired, dream_attempts, dream_retry_after`。
 `dream_attempts/dream_retry_after` 是失败重试字段：`markFailed` 只累计次数并设冷却（1、2、4、8 天，第 5 次才 `is_failed=true`），`markDreamed/resetDreamTags` 清零，`getUndreamed` 只取冷却已过的碎片；`system.ts` 路 B 晋级也要看冷却期。
