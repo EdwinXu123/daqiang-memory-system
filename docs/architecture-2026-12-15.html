@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>大强记忆系统 · 架构与实现（源码核对版）</title>
+<style>
+  :root{
+    --bg:#0e1117; --panel:#161b22; --panel2:#1c2330; --line:#2a3240;
+    --txt:#e6edf3; --dim:#8b949e; --cyan:#39c5cf; --blue:#58a6ff;
+    --green:#3fb950; --yellow:#d29922; --orange:#db6d28; --red:#f85149;
+    --purple:#bc8cff;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",sans-serif;padding:36px 22px 80px;line-height:1.55}
+  .wrap{max-width:1180px;margin:0 auto}
+  h1{font-size:26px;font-weight:700;letter-spacing:.5px}
+  h1 span{color:var(--cyan)}
+  .meta{color:var(--dim);font-size:13px;margin-top:8px}
+  .meta b{color:var(--txt);font-weight:600}
+  h2{font-size:16px;margin:44px 0 14px;padding-left:10px;border-left:3px solid var(--cyan);letter-spacing:.5px}
+  h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:1.2px;margin:18px 0 10px}
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  @media(max-width:860px){.g2,.g3{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .card h4{font-size:14px;margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .card p{font-size:12.5px;color:var(--dim);margin:4px 0}
+  .card ul{font-size:12.5px;color:var(--dim);margin:6px 0 0 16px}
+  .card li{margin:3px 0}
+  code,.mono{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:11.5px}
+  code{background:#0b0f14;border:1px solid #232a35;border-radius:4px;padding:1px 5px;color:#9ecbff;white-space:nowrap}
+  .tag{font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid;white-space:nowrap}
+  .t-ok{color:var(--green);border-color:#1f4d2b;background:#0d2413}
+  .t-warn{color:var(--yellow);border-color:#4d3b12;background:#241d0a}
+  .t-bad{color:var(--red);border-color:#4d1f1f;background:#250d0d}
+  .t-info{color:var(--blue);border-color:#1f3a5c;background:#0c1a2a}
+  .t-ver{color:var(--purple);border-color:#3b2a5c;background:#170f24}
+
+  /* pyramid */
+  .pyramid{display:flex;flex-direction:column;align-items:center;gap:6px;margin:8px 0 4px}
+  .pyr{width:100%;display:flex;align-items:center;gap:14px;padding:12px 16px;border-radius:10px;border:1px solid var(--line)}
+  .pyr .lname{font-weight:700;font-size:13px;min-width:64px}
+  .pyr .ldesc{font-size:12px;color:var(--dim);flex:1}
+  .pyr .lstat{font-size:11.5px;color:var(--txt);white-space:nowrap}
+  .l1{background:#12212b;border-color:#1d4256;width:62%}
+  .l2{background:#101f2b;border-color:#1d3a56;width:78%}
+  .l3{background:#141b2b;border-color:#2a3056;width:90%}
+  .l4{background:#181b26;border-color:#333a52;width:100%}
+  .l1 .lname{color:var(--cyan)} .l2 .lname{color:var(--blue)}
+  .l3 .lname{color:var(--purple)} .l4 .lname{color:var(--dim)}
+  @media(max-width:860px){.l1,.l2,.l3,.l4{width:100%}}
+
+  /* pipeline */
+  .pipe{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px}
+  .step{flex:1 1 150px;min-width:150px;background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:10px 11px}
+  .step .sn{font-size:10.5px;color:var(--cyan);letter-spacing:1px}
+  .step .st{font-size:12.5px;font-weight:600;margin:2px 0 4px}
+  .step .sd{font-size:11.5px;color:var(--dim)}
+  .step .sf{font-size:10.5px;color:#6e7681;margin-top:5px}
+  .arrow{align-self:center;color:#3d4654;font-size:16px;padding:0 1px}
+  .side{border-left:3px solid var(--orange)}
+  .side-g{border-left:3px solid var(--green)}
+  .side-r{border-left:3px solid var(--red)}
+
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:600;font-size:11px;letter-spacing:.6px;text-transform:uppercase}
+  td code{white-space:normal}
+
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--dim);margin-top:10px}
+  .note{background:#1a1408;border:1px solid #4d3b12;border-radius:10px;padding:12px 14px;font-size:12.5px;color:#d8c48a;margin-top:12px}
+  .note b{color:var(--yellow)}
+  .foot{margin-top:52px;color:#5a6270;font-size:11.5px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>大强记忆系统 · <span>架构与实现</span></h1>
+  <div class="meta">
+    <b>~/Project/memory-system</b> · TypeScript + LanceDB（本地嵌入式） ·
+    源码 <b>41 个文件 / 11,941 行</b> · 8 张 LanceDB 表 + 1 个 Markdown 热缓存 ·
+    Embedding <b>bge-m3-mlx-4bit</b>（1024 维，oMLX :28789） · LLM <b>agnes-3.0-flash</b>（fallback deepseek）
+  </div>
+  <div class="legend">
+    <span><span class="tag t-ver">已核实</span> 本轮亲自对照源码确认</span>
+    <span><span class="tag t-info">审计</span> 四路并行子代理逐文件审计（均带 file:line，未逐条复核）</span>
+    <span><span class="tag t-ok">正常</span></span>
+    <span><span class="tag t-warn">隐患</span></span>
+    <span><span class="tag t-bad">缺陷</span></span>
+  </div>
+
+  <!-- ============ 总览 ============ -->
+  <h2>一、分层总览：四层金字塔 + 旁路表 + 接入层</h2>
+  <div class="pyramid">
+    <div class="pyr l1">
+      <div class="lname">L1</div>
+      <div class="ldesc">DREAM_MEMORY.md · 热缓存视图（不是独立存储）· MemoryMDStore <code>memory-md.ts</code></div>
+      <div class="lstat">maxMemories=100 · 当前 101 段 · 115KB</div>
+    </div>
+    <div class="pyr l2">
+      <div class="lname">L2</div>
+      <div class="ldesc">refined_memory.lance · 精炼记忆 · MemoryStore <code>memory-store.ts</code></div>
+      <div class="lstat">~1,944 行（有效 ~1,896）</div>
+    </div>
+    <div class="pyr l3">
+      <div class="lname">L3</div>
+      <div class="ldesc">archived_memory.lance · 降级/失效归档 · ArchiveStore <code>archive.ts</code></div>
+      <div class="lstat">当前 0 行</div>
+    </div>
+    <div class="pyr l4">
+      <div class="lname">L4</div>
+      <div class="ldesc">raw_fragments.lance · 原始对话碎片 · FragmentStore <code>fragments.ts</code></div>
+      <div class="lstat">~8,834 行 · TTL 180 天 · 物理删除 90 天</div>
+    </div>
+  </div>
+
+  <div class="grid g3" style="margin-top:16px">
+    <div class="card">
+      <h4>fragment_signals <span class="tag t-info">旁路</span></h4>
+      <p>召回信号：每次检索命中就记一条 <code>fragmentId / query / relevanceScore / retrievedAt</code>。</p>
+      <p>被做梦用来算 <code>signalBoost</code>（零召回 −1，最高 +2），也是 TTL 豁免依据之一。</p>
+    </div>
+    <div class="card">
+      <h4>profiles <span class="tag t-info">旁路</span></h4>
+      <p>用户画像 facet：<code>facet_type / key / value / confidence / evidence_count / stability</code>。</p>
+      <p>稳定性 = <code>0.6·min(1,log2(ev+1)/log2(10)) + 0.4·min(1,ageDays/30)</code>（<code>profile.ts:50</code>）。</p>
+    </div>
+    <div class="card">
+      <h4>events <span class="tag t-info">旁路</span></h4>
+      <p>从碎片里正则抽取的事实/决定/承诺/偏好，按内容 hash 去重。</p>
+      <p>做梦 Step 3 每轮对<b>全部</b>历史已做梦碎片重跑一遍（工作量随历史线性增长）。</p>
+    </div>
+    <div class="card">
+      <h4>resources / skills <span class="tag t-warn">半成品</span></h4>
+      <p>有表、有 store、有向量列，但<b>从未建向量索引</b>（<code>lancedb.ts</code> 只给 L2/L3/L4 建）。</p>
+      <p>skills 的写入者 SkillExtractor 也没接进做梦流程 → 实际是空表。</p>
+    </div>
+    <div class="card">
+      <h4>接入层 · OpenClaw Hook</h4>
+      <p><code>~/.openclaw/workspace/hooks/save-fragment/handler.js</code></p>
+      <p>轮询 agent SQLite 的 <code>transcript_events</code>（5 秒一次）→ 清洗 → embedding（失败退避重试，最终填零向量）→ 直接写 L4。</p>
+    </div>
+    <div class="card">
+      <h4>接入层 · Hermes 插件 + CLI</h4>
+      <p><code>~/.hermes/plugins/daqiang/__init__.py</code>：prefetch 只读 L1，<code>sync_turn</code> 入队后调 <code>ov add</code> → <b>直接写 L2</b>。</p>
+      <p><code>bin/ov.js</code>：add / search / pin / invalidate / delete / stats。</p>
+    </div>
+  </div>
+
+  <!-- ============ 数据层 ============ -->
+  <h2>二、数据层：8 张表的真实 schema 与职责</h2>
+  <div class="card">
+    <table>
+      <tr><th>表</th><th>角色</th><th>关键列（真实）</th><th>写入者</th><th>读取者</th></tr>
+      <tr>
+        <td><code>raw_fragments</code></td><td>L4 原始碎片</td>
+        <td><code>id, content, embedding(1024), sessionId, from, timestamp(Int64), tags, is_dreamed, is_failed, agent, is_expired</code></td>
+        <td>hook、<code>saveFragment</code></td><td>DreamLoop 批循环、L4 检索</td>
+      </tr>
+      <tr>
+        <td><code>refined_memory</code></td><td>L2 精炼记忆</td>
+        <td><code>id, content, embedding, score, tags, createdAt, updatedAt, sourceFragments, type, abstract, overview, isPermanent, validAt, invalidAt</code></td>
+        <td>做梦、插件 <code>ov add</code>、L3 恢复、L4 晋级</td><td>L1 同步、L2 检索、容量治理</td>
+      </tr>
+      <tr>
+        <td><code>archived_memory</code></td><td>L3 归档</td>
+        <td><code>id, content, embedding, score, reason, originalScore, demotedAt, lastReferenced, nextReviewAt, sourceFragments</code></td>
+        <td>容量治理（2.8）、失效归档（2.85）</td><td>L3 检索 → 命中后升回 L2</td>
+      </tr>
+      <tr>
+        <td><code>fragment_signals</code></td><td>召回统计</td>
+        <td><code>id, fragmentId, query, queryHash, relevanceScore, retrievedAt, sessionKey</code></td>
+        <td><code>retrieve()</code></td><td>pruner、TTL 扫描、rerank</td>
+      </tr>
+      <tr>
+        <td><code>profiles</code></td><td>用户画像</td>
+        <td><code>id, facet_type, key, value, confidence, evidence_count, stability, state, user_state, first_seen_at, last_seen_at</code></td>
+        <td>Step 3b、<code>rebuildProfileFromMemories</code></td><td><code>getProfileContext</code></td>
+      </tr>
+      <tr>
+        <td><code>events</code></td><td>事件</td>
+        <td><code>id, event_type, content, subject, timestamp_ref, confidence, source_fragment_ids_json, created_at</code></td>
+        <td>Step 3</td><td>Step 3b、<code>getEvents</code></td>
+      </tr>
+      <tr>
+        <td><code>resources</code></td><td>资料</td>
+        <td><code>id, title, url, content, embedding, score, tags, resourceType, sourcePath, createdAt, updatedAt</code></td>
+        <td>无外部写入者</td><td>ResourceStore.search（无向量索引）</td>
+      </tr>
+      <tr>
+        <td><code>skills</code></td><td>技能</td>
+        <td><code>id, name, description, category, content, embedding, tags, triggers, isSystem, sourcePath, createdAt, updatedAt, usageCount, lastUsedAt</code></td>
+        <td>SkillStore（未接入）</td><td>SkillStore.search（无向量索引）</td>
+      </tr>
+    </table>
+    <p style="margin-top:10px">建表原则（<code>lancedb.ts</code> 是全库唯一 schema 权威）：<b>必须用显式 Arrow schema</b> 建表（否则 embedding 会被推断成 <code>List&lt;Float64&gt;</code>，之后建不出向量索引）；缺列迁移一律 <code>table.addColumns([{name,valueSql}])</code>，明确禁止「读全量→删表→重建→写回」；迁移后还会对比 <code>countRows</code>，行数变少直接抛错。</p>
+  </div>
+
+  <!-- ============ 写入链路 ============ -->
+  <h2>三、写入链路：三条入口，落点各不相同</h2>
+
+  <h3>① OpenClaw Hook（对话 → L4）</h3>
+  <div class="pipe">
+    <div class="step"><div class="sn">01</div><div class="st">轮询 SQLite</div><div class="sd"><code>transcript_events</code> 每 5 秒拉一次，只留 user/assistant 的 message</div><div class="sf">handler.js:128-187</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">02</div><div class="st">清洗 + 去重</div><div class="sd">cleanContent / isNoise；id = <code>ex_ + sha256(timestamp|role|content)</code>，内存 Set + 库内双重去重</div><div class="sf">handler.js:273-289</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">03</div><div class="st">Embedding</div><div class="sd">三次指数退避；最终失败则<b>填 1024 个 0</b>（零向量）</div><div class="sf">handler.js:297-314</div></div>
+    <div class="arrow">→</div>
+    <div class="step side-g"><div class="sn">04</div><div class="st">写 L4</div><div class="sd"><code>fragmentStore.add({... agent:'openclaw'})</code>，内容前缀 USER:/ASSISTANT:，截断 2000 字</div><div class="sf">handler.js:316-319</div></div>
+  </div>
+
+  <h3>② Hermes 插件 / ov CLI（对话 → L2，绕过 L4）</h3>
+  <div class="pipe">
+    <div class="step"><div class="sn">01</div><div class="st">sync_turn 入队</div><div class="sd">组装 USER:/ASSISTANT: 并截断 4000 字，后台线程串行处理</div><div class="sf">__init__.py:236-265</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">02</div><div class="st">ov add</div><div class="sd">起一个完整 MemorySystem（每次 init 都会重写 L1），<code>embed(content)</code></div><div class="sf">ov.js:47-62</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">03</div><div class="st">memories.add</div><div class="sd">脱敏 → 语义查重 → 写 refined_memory；<b>不</b>写 L4、<b>不</b>刷 L1</div><div class="sf">memory-store.ts:106-167</div></div>
+  </div>
+  <div class="note"><b>行为后果：</b>插件写入的记忆要等下一次 <code>init()</code>（每条 ov 命令都会）或做梦同步 L1 之后，才能被 prefetch 看到；prefetch 只读 L1。</div>
+
+  <h3>③ MemorySystem.saveFragment（L4 写入口）</h3>
+  <div class="pipe">
+    <div class="step"><div class="sn">01</div><div class="st">截断</div><div class="sd">&gt;2000 字截断并 warn（注释还写着 nomic 512 token，模型其实已换 bge-m3）</div><div class="sf">system.ts:346-353</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">02</div><div class="st">embed</div><div class="sd">bge-m3-mlx-4bit，1024 维，LRU 缓存上限 10000</div><div class="sf">embedding/index.ts:33-69</div></div>
+    <div class="arrow">→</div>
+    <div class="step side-g"><div class="sn">03</div><div class="st">写 L4</div><div class="sd">fragments.add；不碰 L2/L1/BM25</div><div class="sf">system.ts:355-361</div></div>
+  </div>
+
+  <h3>写入时的两道查重闸（L2）</h3>
+  <div class="grid g2">
+    <div class="card">
+      <h4>第一闸：语义近重复 <span class="tag t-ok">正常</span></h4>
+      <p>阈值 <code>0.92</code>（<code>memory-store.ts:25</code>）。先算 query 向量范数，零向量直接跳过；遍历全表手算 cosine，跳过已失效行。实测标定：真重复 ≥0.927、不同事实 ≤0.773。</p>
+      <p>代价：每次写入 O(n) 全表扫描（L2 约 1900 行时仍是可接受，但随增长线性变慢）。</p>
+    </div>
+    <div class="card">
+      <h4>第二闸：内容覆盖 <span class="tag t-ok">正常</span></h4>
+      <p><code>isCoveredBy</code>：只有新内容被旧记忆<b>完全覆盖</b>（containment ≥0.8 且日期/版本不冲突）才判重，互补细节保留。</p>
+      <p>这是为「0.98 相似但其实是两次不同出差」这类反例加的第二道闸（<code>content-normalize.ts:77-122</code>）。</p>
+    </div>
+  </div>
+
+  <!-- ============ 做梦 ============ -->
+  <h2>四、做梦链路（Dream Loop）：从碎片到精炼记忆</h2>
+
+  <h3>调度与护栏</h3>
+  <div class="grid g3">
+    <div class="card"><h4>触发 <span class="tag t-info">双通道</span></h4>
+      <p>外部 cron 每天 03:00 起会话；进程内 <code>CronScheduler</code> 在 <code>scheduledMode=on</code> 时也注册 <code>0 3 * * *</code>。两者靠文件锁串行，后到者 <code>exit(0)</code>。</p>
+      <p class="mono">system.ts:266-285 · scheduler.ts:113-143</p></div>
+    <div class="card"><h4>锁与续传 <span class="tag t-ok">正常</span></h4>
+      <p>进程锁 <code>data/.dream_process.lock</code>（<code>open('wx')</code> + 僵死锁接管）；断点写 <code>data/.dream_checkpoint</code>，崩溃后可续传。</p>
+      <p class="mono">lock.ts:82-105 · checkpoint.ts:22-70</p></div>
+    <div class="card"><h4>看门狗与早停 <span class="tag t-ok">正常</span></h4>
+      <p>进程硬超时 50 分钟；单轮做梦 45 分钟；查询连续失败 5 次即停。早停保留 checkpoint，下轮续传。</p>
+      <p class="mono">cron-dream.ts:170-175 · dreamloop.ts:172-173</p></div>
+  </div>
+
+  <h3>批循环（每批 50 条碎片）</h3>
+  <div class="pipe">
+    <div class="step"><div class="sn">STEP 2</div><div class="st">取未做梦碎片</div><div class="sd"><code>is_dreamed=false AND is_failed=false AND is_expired=false AND timestamp &gt; cursor</code></div><div class="sf">fragments.ts:164-182</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">保护</div><div class="st">prompt 长度</div><div class="sd">超过 50000 字符时每条截到 ≤800 字（只截内存副本，但随后对原 id 标 dreamed → 被截掉的尾部永久丢失）</div><div class="sf">dreamloop.ts:206-219</div></div>
+    <div class="arrow">→</div>
+    <div class="step side"><div class="sn">CONSOLIDATE</div><div class="st">6 步 LLM 流水线</div><div class="sd">summarize → merge → contradiction → dedup → score → abstract</div><div class="sf">consolidate.ts:79-121</div></div>
+  </div>
+
+  <h3>Consolidate 六步（每步都是一次 LLM 调用）</h3>
+  <div class="card">
+    <table>
+      <tr><th>#</th><th>步骤</th><th>做什么</th><th>失败行为</th><th>证据</th></tr>
+      <tr><td>1</td><td><b>summarize</b></td><td>把碎片整理成 <code>{"entries":[{content,tags}]}</code>；过滤 &lt;10 字与 LLM 元输出；再 <code>embedBatch</code></td><td>0 条时追加「必须严格 JSON」再试，最多 2 次；embedding 有 null 直接抛错中止本轮</td><td><code>consolidate.ts:163-232</code></td></tr>
+      <tr><td>2</td><td><b>merge</b></td><td>把本批摘要合并成更少的条目；与输入做精确匹配或 cosine：≥0.99 视为同一条，0.25–0.99 视为「已合并改写」并继承 score/来源</td><td>解析失败 → 输入原样保留</td><td><code>consolidate.ts:238-360</code></td></tr>
+      <tr><td>3</td><td><b>contradiction</b></td><td>≥2 条时找矛盾：<code>keep_newer</code> 删旧、<code>keep_both</code> 追加冲突说明</td><td>解析失败 → 原样返回；<b>无删除上限</b></td><td><code>consolidate.ts:392-461</code></td></tr>
+      <tr><td>4</td><td><b>dedup</b></td><td>纯内存：内容不同且 cosine &gt; 0.85 则丢弃后出现者</td><td>零向量直接跳过比较</td><td><code>consolidate.ts:127-157</code></td></tr>
+      <tr><td>5</td><td><b>score</b></td><td>LLM 给每条 0–10 分，缺失默认 5</td><td>clamp 0–10</td><td><code>consolidate.ts:549-571</code></td></tr>
+      <tr><td>6</td><td><b>abstract</b></td><td>给没有摘要的记忆生成 abstract / overview（L0/L1 摘要）</td><td>失败不重试，原样返回</td><td><code>consolidate.ts:803-842</code></td></tr>
+    </table>
+    <p style="margin-top:8px">底层 LLM 客户端：主模型最多 6 次尝试（429/529/5xx/网络错误可重试，指数退避），全局超时 120 秒；仍失败且有兜底模型时再调一次（<code>llm.ts:150-204</code>）。</p>
+  </div>
+
+  <h3>批后处理（写 L2 前的筛选与护栏）</h3>
+  <div class="pipe">
+    <div class="step"><div class="sn">守卫</div><div class="st">零产出</div><div class="sd">本轮 0 条 → 整批标 <code>is_failed</code>，不推进游标；<b>需人工 resetDreamTags 才能重跑</b></div><div class="sf">dreamloop.ts:251-263</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">PRUNE</div><div class="st">信号加权</div><div class="sd"><code>adjustedScore = score + signalBoost</code>（零召回 −1，最高 +2），≥5 才保留；再按 200 行裁剪</div><div class="sf">pruner.ts:64-141</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">SUPERSEDE</div><div class="st">新旧取代判定</div><div class="sd">找 cosine ≥0.85 的旧记忆（最多 30 对），LLM 判定；单轮最多标 5 条失效</div><div class="sf">consolidate.ts:469-544</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">DEDUP</div><div class="st">L2 内容查重</div><div class="sd">归一化精确命中 + 子串近似，本批内也查一次</div><div class="sf">dreamloop.ts:312-338</div></div>
+    <div class="arrow">→</div>
+    <div class="step side-g"><div class="sn">WRITE</div><div class="st">写 L2</div><div class="sd"><code>memoryStore.add</code> 逐条写入；随后 <code>markDreamed</code> + 保存 checkpoint</div><div class="sf">dreamloop.ts:340-376</div></div>
+  </div>
+
+  <h3>批循环之后的长效治理</h3>
+  <div class="grid g2">
+    <div class="card"><h4>Step 2.8 · L2 容量治理 <span class="tag t-warn">软上限</span></h4>
+      <p>超过 <code>DREAM_L2_MAX_COUNT=2000</code> 时，挑「非永久 + 分数 ≤5 + ≥30 天 + 90 天未召回」的候选，最多 200 条；再做近重复分组，<b>只把近重复的多余说法降级到 L3，代表留在 L2</b>。</p>
+      <p>含义：如果候选彼此都不相似，L2 即使超限也一条都不降 → <b>2000 是软上限</b>，不是硬上限。</p>
+      <p class="mono">dreamloop.ts:425-479</p></div>
+    <div class="card"><h4>Step 2.85 · 失效归档 <span class="tag t-ok">正常</span></h4>
+      <p><code>invalidAt</code> 满 7 天宽限后搬去 L3（reason=已失效：被新事实取代），永久记忆豁免。</p>
+      <p class="mono">dreamloop.ts:481-513</p></div>
+    <div class="card"><h4>Step 3 / 3b · 事件与画像 <span class="tag t-warn">性能</span></h4>
+      <p>把<b>全部</b>已做梦碎片重新做正则事件抽取（每轮全表 + 逐 id 查询），再把 fact/decision/preference 全量 upsert 进 profiles。</p>
+      <p class="mono">dreamloop.ts:515-547 · event-extractor.ts:79-123</p></div>
+    <div class="card"><h4>Step 4 / 5 · TTL 清理 <span class="tag t-bad">依赖陷阱</span></h4>
+      <p>180 天以上、未被任何 L2 记忆引用、且零召回的碎片 → 标 <code>is_expired</code>；再过 90 天物理删除。</p>
+      <p><b>但物理删除写在「本轮发现了新的过期候选」的 if 里</b>：某轮没有新候选时，早已过期的碎片永远不会被删。</p>
+      <p class="mono">dreamloop.ts:554-599</p></div>
+    <div class="card"><h4>收尾 · L1 同步</h4>
+      <p>做梦结束后 <code>syncToLayer1()</code> 重写 DREAM_MEMORY.md：24h 新记忆按分数 → 旧缓存按访问次数 Top 20 → 全量补满 100 条；被挤出的不再写 L3。</p>
+      <p class="mono">memory-md.ts:81-161</p></div>
+    <div class="card"><h4>月度维护 · optimize</h4>
+      <p>距上次 ≥28 天才对 8 张表逐张 <code>optimize({cleanupOlderThan, deleteUnverified})</code>，全部成功才更新 <code>data/.last_optimize</code>；失败下月重试。</p>
+      <p class="mono">cron-dream.ts:194-221 · optimize.ts:46-122</p></div>
+  </div>
+
+  <!-- ============ 检索 ============ -->
+  <h2>五、检索链路：四层混合 + 两级 MMR</h2>
+  <div class="pipe">
+    <div class="step"><div class="sn">1</div><div class="st">查询改写（规则）</div><div class="sd">6 条口语正则 + 同义词注入；<b>改写串同时用于 embedding 和 FTS</b></div><div class="sf">query-rewriter.ts:20-100</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">2</div><div class="st">向量化</div><div class="sd">bge-m3 1024 维；无 try/catch，服务抖动会让整个检索抛错</div><div class="sf">hybrid.ts:100</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">3</div><div class="st">L2 + L3 主力</div><div class="sd">L2 向量 2L + L2 FTS 2L；L3 向量+FTS（库内各 4L）</div><div class="sf">hybrid.ts:145-309</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">4</div><div class="st">L1 BM25</div><div class="sd">进程内 JS BM25，中文 bigram，k1=1.5 / b=0.75 / 最小词长 2</div><div class="sf">bm25.ts:38-74 · hybrid.ts:378-422</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">5</div><div class="st">L4 兜底</div><div class="sd"><b>无条件执行</b>（不检查主力是否不足）；向量+FTS 名次分；命中关键词还会加分</div><div class="sf">hybrid.ts:105-113 · fragments.ts:287-323</div></div>
+  </div>
+
+  <div class="grid g3" style="margin-top:14px">
+    <div class="card"><h4>融合公式</h4>
+      <p><code>combinedScore = 0.7·vectorScore + 0.3·bm25Score</code>（加权线性和，<b>不是 RRF</b>）。</p>
+      <p>向量分是<b>名次分</b> <code>1 − i/n</code>，不是真实相似度；FTS 分是 sigmoid 归一。</p></div>
+    <div class="card"><h4>阈值</h4>
+      <p><code>minScore = 0.5</code>：纯 FTS 命中最多 0.3，<b>必然被丢弃</b>；向量名次需进前 ~28% 才过线。</p>
+      <p>L4 结果<b>不经过</b>这个阈值。</p></div>
+    <div class="card"><h4>两级 MMR</h4>
+      <p>hybrid 内 λ 硬编码 0.5，且<b>只用 cosine 重排、丢弃融合分</b>；system 层再按 <code>λ=0.8</code> + recency 0.3（半衰期 14 天）重排一次，用的是<b>原始</b> query 向量。</p></div>
+  </div>
+
+  <h3>检索后的副作用</h3>
+  <div class="pipe">
+    <div class="step"><div class="sn">A</div><div class="st">记召回信号</div><div class="sd">结果 id 写 fragment_signals（L1 条目也混进去，因为 layer 过滤不生效）</div><div class="sf">system.ts:412-427</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">B</div><div class="st">L3 → L2 恢复</div><div class="sd">命中归档记忆就搬回 L2（跳过语义查重）</div><div class="sf">system.ts:465-503</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">C</div><div class="st">L4 → L2 晋级</div><div class="sd">命中碎片由 LLM 摘要后写入 L2 并标 dreamed（user 来源与 failed 除外）</div><div class="sf">system.ts:509-594</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="sn">D</div><div class="st">返回</div><div class="sd">只返回 <code>{content, agent, abstract?, overview?}</code>，不含 id / 层级 / 分数</div><div class="sf">system.ts:447-452</div></div>
+  </div>
+
+  <!-- ============ 问题清单 ============ -->
+  <h2>六、源码核对发现的问题（按严重度）</h2>
+
+  <div class="grid g2">
+    <div class="card" style="border-color:#4d1f1f">
+      <h4>P0 · 影响正确性 <span class="tag t-bad">缺陷</span></h4>
+      <ul>
+        <li><span class="tag t-ver">已核实</span> 查询改写取错捕获组：<code>match[1]</code> 取到的是「那个/这个/说过」本身，<code>query-rewriter.ts:25,88-89</code> → 「查一下那个 OpenClaw 配置」被改写成「那个」，随后毁掉 embedding 与所有检索。</li>
+        <li><span class="tag t-ver">已核实</span> <code>minScore=0.5</code> 丢弃所有纯 FTS 命中（<code>hybrid.ts:44,323</code>）。</li>
+        <li><span class="tag t-ver">已核实</span> L2 容量是软上限：只降近重复成员，代表不降（<code>dreamloop.ts:444-465</code>）。</li>
+        <li><span class="tag t-ver">已核实</span> 物理删除过期碎片嵌在 <code>if(expiredCandidates.length&gt;0)</code> 内（<code>dreamloop.ts:557-599</code>）。</li>
+        <li><span class="tag t-ver">已核实</span> L1 条目 embedding 是全零（<code>hybrid.ts:412</code>），而 rerank 的 cosine 没有零范数保护（<code>rerank.ts:28-42</code>）→ relevance 变 NaN，L1 永远选不上；一旦选中，后续 diversity 全 NaN、退化为原顺序。</li>
+        <li><span class="tag t-ver">已核实</span> <code>archive.addBatch</code> 用随机 UUID（丢弃传入 id）且不写非空列 <code>nextReviewAt</code>（<code>archive.ts:83-93</code>）；而全库没有任何代码消费 nextReviewAt → 180 天复审机制只写不读。</li>
+        <li><span class="tag t-ver">已核实</span> hook 调用不存在的 <code>ms.generateSessionSummary</code>（<code>handler.js:374</code>，src 里 0 命中），异常被 catch 吞掉。</li>
+        <li><span class="tag t-ver">已核实</span> <code>await table.schema</code> 少了括号（<code>memory-store.ts:183</code>）→ 该分支是死代码。</li>
+        <li><span class="tag t-info">审计</span> 零产出守卫整批标 failed，一次 LLM 故障可能让整夜停摆，需人工恢复。</li>
+        <li><span class="tag t-info">审计</span> 批失败仍把 cursor 推到本批最大 timestamp 并存 checkpoint → 早停时可能跳过碎片。</li>
+        <li><span class="tag t-info">审计</span> 事件来源归属错误：每个事件都写整批前 5 个碎片 id（<code>event-extractor.ts:116</code>）。</li>
+        <li><span class="tag t-info">审计</span> TTL 的「已晋升」豁免只看 L2 → 已降级到 L3 的记忆不再保护其来源碎片。</li>
+        <li><span class="tag t-info">审计</span> 先标失效再做内容查重 → 新旧两条可能都被丢弃。</li>
+        <li><span class="tag t-info">审计</span> 2.8 / 2.85 的「归档 + 删除」非原子 → L3 可能出现同 id 重复。</li>
+      </ul>
+    </div>
+
+    <div class="card" style="border-color:#4d3b12">
+      <h4>P1 · 检索质量与健壮性 <span class="tag t-warn">隐患</span></h4>
+      <ul>
+        <li>hybrid 内 MMR λ 硬编码 0.5，配置文件里的 0.8 只对第二级生效。</li>
+        <li>L4 被替换成 query 向量并拿 combinedScore 当 relevance，可压过 L2/L3 抢占前排。</li>
+        <li>L2 的 FTS 结果行没经过 parseMemories（tags/embedding 是原始列值）。</li>
+        <li>L3 的纯关键词命中永远召回不了（FTS 分只回填给已在向量结果里的 id）。</li>
+        <li>每次检索 embed 两次（改写后 + 原始）。</li>
+        <li>开启 trace 时每次检索多一次 LLM 意图分析，且带 target_type 反而把 L1/L3/L4 全关掉。</li>
+        <li>embedding 失败直接让检索抛错，而 FTS 分支却容错。</li>
+        <li><code>healthCheck</code> 请求 <code>/api/tags</code>（实测 404）→ 永远 false。</li>
+        <li>安全脱敏的共享 <code>/g</code> 正则 <code>lastIndex</code> 残留 → 同一文本连续调用结果不稳定。</li>
+        <li>BM25 平均长度在每个候选上重算，约 O(D²·Q)。</li>
+        <li>merge 的匹配阈值只有 0.25，不同主题也可能被错配继承分数。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h4>P2 · 死代码 / 注释与实现不符 <span class="tag t-info">一致性</span></h4>
+      <ul>
+        <li>SkillExtractor 未接入 DreamLoop（skills 表实际为空）；<code>dryRun</code> 仍会写盘。</li>
+        <li>LLM 版 QueryRewriter（<code>query-rewrite.ts</code>）全库无引用。</li>
+        <li><code>refreshDreamingConfig</code>、<code>ProfileStore.init</code> 的 try 分支、<code>parseScore</code> 都是死代码。</li>
+        <li>resources / skills 有 embedding 列但没建向量索引。</li>
+        <li><code>ov search --trace</code> 只是 TODO。</li>
+        <li>HOOK.md / README 描述的机制已过时（fs.watch → SQLite 轮询；L1 49KB → 115KB）。</li>
+        <li>L1 上限 100、L2 maxMemoryLines 200，两个容量口径不一致。</li>
+        <li>ov 未知子命令静默成功退出（无提示，exit 0）。</li>
+        <li>ov 直接访问 TS private 字段，并把 EmbeddingService 实例当 options 传入。</li>
+      </ul>
+    </div>
+
+    <div class="card" style="border-color:#1f4d2b">
+      <h4>已符合设计要求的核心机制 <span class="tag t-ok">正常</span></h4>
+      <ul>
+        <li>四层金字塔 + 降级不删除；L3 命中后可自动升回 L2。</li>
+        <li>L2 写入双闸查重（语义 0.92 + 内容覆盖），并有实测阈值标定。</li>
+        <li>失效记忆 7 天宽限期后才归档；永久记忆全程豁免。</li>
+        <li>近重复分组降级，避免 L3 堆满同一句话的说法。</li>
+        <li>LanceDB 缺列迁移只加列不重建表，迁移后校验行数。</li>
+        <li>做梦有进程锁、断点续传、双看门狗、月度 optimize。</li>
+        <li>LLM 有重试、退避、兜底模型；embedding 批量失败返回 null 而不是零向量。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="note" style="margin-top:22px">
+    <b>验收结论：</b>架构骨架与你定的设计一致（四层、非破坏性降级、可恢复、做梦整合、双闸查重、宽限归档、月度维护都真实存在且有源码支撑）。
+    但<b>检索链路上有两个会直接毁掉效果的缺陷</b>（查询改写取错捕获组、minScore 丢弃纯关键词命中），
+    <b>容量治理是软上限</b>，<b>TTL 物理删除有触发依赖</b>，另有一批健壮性与死代码问题。
+    建议按 P0 清单逐条修，修前先 git 提交建还原点、每修一条跑 <code>tsc --noEmit</code> + jest。
+  </div>
+
+  <div class="foot">大强记忆系统 · 源码核对版 · 41 文件 / 11,941 行 · 四路并行审计 + 关键结论人工复核</div>
+</div>
+</body>
+</html>

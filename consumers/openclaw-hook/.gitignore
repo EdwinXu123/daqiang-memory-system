@@ -1,0 +1,8 @@
+last_processed_timestamp.json
+.DS_Store
+# 运行时数据，不入库
+hermes-seen/
+logs/
+*.log
+*.checkpoint.json
+*.bak.*

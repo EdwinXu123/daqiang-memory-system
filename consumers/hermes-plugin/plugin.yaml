@@ -1,0 +1,3 @@
+name: daqiang
+version: 1.0.0
+description: "大强记忆系统 — 四层存储（L1 DREAM_MEMORY / L2 refined / L3 archived / L4 fragments），本地 LanceDB + BM25 混合检索。"
