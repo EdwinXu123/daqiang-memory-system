@@ -26,7 +26,7 @@ jobs:
         run: |
           set -o pipefail
           {
-            echo "=== env ==="; node -v; npm -v; uname -a
+            echo "=== env ==="; node -v; npm -v; uname -a; echo "sha=$(git rev-parse HEAD) tz=$TZ date=$(date -u +%FT%TZ)"
             echo "=== npm ci ==="; npm ci
             echo "=== tsc ==="; npx tsc --noEmit
             echo "=== build ==="; npm run build
@@ -36,8 +36,8 @@ jobs:
             echo "=== ALL OK ==="
           } 2>&1 | tee ci.log
 
-      - name: Push failure log to ci-logs branch
-        if: failure()
+      - name: Push CI log to ci-logs branch
+        if: always()
         shell: bash
         run: |
           git config user.email "ci@users.noreply.github.com"

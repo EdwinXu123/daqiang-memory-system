@@ -29,23 +29,18 @@ describe("cron scheduler", () => {
   });
 
   it("每周表达式应算出真正的下周，而不是退回 24 小时后", () => {
-    // 2026-01-01 是周四；下一个周日 3:00 应在 3 天后，不是 24 小时后
-    const from = new Date("2026-01-01T10:00:00");
+    // 2026-01-01 是周四（上海时间）；下一个周日 3:00 应在 3 天后，不是 24 小时后
+    // 断言用绝对时刻，不依赖跑测试的机器时区（CI 是 UTC）
+    const from = new Date("2026-01-01T10:00:00+08:00");
     const next = getNextRunTime("0 3 * * 0", from);
-    const nextDate = new Date(next);
-    expect(nextDate.getDay()).toBe(0);
-    expect(nextDate.getHours()).toBe(3);
-    expect(nextDate.getMinutes()).toBe(0);
+    expect(next).toBe(Date.parse("2026-01-04T03:00:00+08:00"));
     expect(next - from.getTime()).toBeGreaterThan(24 * 60 * 60 * 1000);
   });
 
   it("每月表达式应跨月正确", () => {
     // 从 1 月 15 日看，下一个 1 号 3:00 应在 2 月
-    const from = new Date("2026-01-15T10:00:00");
-    const next = new Date(getNextRunTime("0 3 1 * *", from));
-    expect(next.getMonth()).toBe(1); // 2 月
-    expect(next.getDate()).toBe(1);
-    expect(next.getHours()).toBe(3);
+    const from = new Date("2026-01-15T10:00:00+08:00");
+    expect(getNextRunTime("0 3 1 * *", from)).toBe(Date.parse("2026-02-01T03:00:00+08:00"));
   });
 
   it("重复调用 start 不应重复调度同一个任务", () => {
@@ -108,10 +103,8 @@ describe("parseCron", () => {
 
 describe("getNextRunTime 更多边界", () => {
   it("当天已过点顺延到明天", () => {
-    const from = new Date("2026-06-01T16:00:00");
-    const next = new Date(getNextRunTime("0 15 * * *", from));
-    expect(next.getDate()).toBe(2);
-    expect(next.getHours()).toBe(15);
+    const from = new Date("2026-06-01T16:00:00+08:00");
+    expect(getNextRunTime("0 15 * * *", from)).toBe(Date.parse("2026-06-02T15:00:00+08:00"));
   });
 
   it("永不成立的表达式退回 24 小时后", () => {
@@ -130,7 +123,8 @@ describe("getNextRunTime 更多边界", () => {
 
 describe("CronScheduler 执行语义", () => {
   beforeEach(() => {
-    jest.useFakeTimers({ now: new Date(2026, 5, 1, 10, 0, 0) });
+    // 假时钟也用绝对时刻（上海 2026-06-01 10:00），别用本地时区构造
+    jest.useFakeTimers({ now: new Date(Date.parse("2026-06-01T10:00:00+08:00")) });
   });
   afterEach(() => {
     jest.useRealTimers();
@@ -145,7 +139,7 @@ describe("CronScheduler 执行语义", () => {
     await jest.advanceTimersByTimeAsync(5 * 3600 * 1000);
     expect(exec).toHaveBeenCalledTimes(1);
     expect(exec.mock.calls[0][0].id).toBe("a");
-    expect(s.getJobStatus("a")!.lastRun).toBe(new Date(2026, 5, 1, 15, 0, 0).getTime());
+    expect(s.getJobStatus("a")!.lastRun).toBe(Date.parse("2026-06-01T15:00:00+08:00"));
 
     await jest.advanceTimersByTimeAsync(24 * 3600 * 1000);
     expect(exec).toHaveBeenCalledTimes(2);
