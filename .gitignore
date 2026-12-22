@@ -12,3 +12,13 @@ DREAM_MEMORY.md
 .env
 .env.dream
 .DS_Store
+
+# 消费端运行时/缓存
+__pycache__/
+*.pyc
+*.bak
+*.bak-*
+*.bak.*
+consumers/openclaw-hook/hermes-seen/
+consumers/openclaw-hook/logs/
+consumers/openclaw-hook/last_processed_timestamp.json
