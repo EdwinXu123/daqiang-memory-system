@@ -41,7 +41,7 @@ Hermes 的 daqiang 插件（`~/.hermes/plugins/daqiang/__init__.py`）用 `subpr
 ## 查实数的脚本骨架
 
 ```js
-const db = await lancedb.connect('/Users/edwin/Project/memory-system/data/raw_fragments_db.lance');
+const db = await lancedb.connect('~/Project/memory-system/data/raw_fragments_db.lance');
 const t = await db.openTable('archived_memory');
 const rows = await t.query().toArray();
 // reason 分布 = 判断 L3 到底是被谁塞满的最直接证据

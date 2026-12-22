@@ -43,9 +43,9 @@ launchctl list | grep daqiang
 ### 2. 检查碎片状态
 ```bash
 node -e "
-const lancedb = require('/Users/edwin/Project/memory-system/node_modules/@lancedb/lancedb');
+const lancedb = require('~/Project/memory-system/node_modules/@lancedb/lancedb');
 (async () => {
-  const db = await lancedb.connect('/Users/edwin/Project/memory-system/data/raw_fragments_db.lance');
+  const db = await lancedb.connect('~/Project/memory-system/data/raw_fragments_db.lance');
   const t = await db.openTable('raw_fragments');
   const all = await t.query().toArray();
   let dreamed=0, undreamed=0, failed=0, expired=0;

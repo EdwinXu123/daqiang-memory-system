@@ -8,6 +8,7 @@
  */
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const zlib = require("zlib");
@@ -20,7 +21,7 @@ let createLanceDBClient;
 let lancedbClient;
 
 // ===== 配置 =====
-const AGENT_DB = "/Users/edwin/.openclaw/agents/main/agent/openclaw-agent.sqlite";
+const AGENT_DB = process.env.OPENCLAW_AGENT_DB || path.join(os.homedir(), ".openclaw", "agents", "main", "agent", "openclaw-agent.sqlite");
 const POLL_INTERVAL_MS = 5000;
 const PROCESSING_FILES = new Set();
 const SAVED_IDS = new Set();
@@ -28,7 +29,22 @@ const SAVED_ID_QUEUE = [];
 const MAX_SAVED_IDS = 50000;
 const lastProcessedTimestamp = new Map();
 const TIMESTAMP_FILE = path.join(__dirname, "last_processed_timestamp.json");
-const MEMORY_SYSTEM_ROOT = "/Users/edwin/Project/memory-system";
+const MEMORY_SYSTEM_ROOT = process.env.MEMORY_SYSTEM_ROOT || path.join(os.homedir(), "Project", "memory-system");
+// 发送者名称前缀（如 "张三: 内容"）要从内容里剥掉。
+// 来源：环境变量 MEMORY_SPEAKER_NAMES（逗号分隔） + 同目录 local-settings.json 的 speakerNames（不入库）
+function loadSpeakerNames() {
+  const names = new Set();
+  (process.env.MEMORY_SPEAKER_NAMES || "").split(",").map(s => s.trim()).filter(Boolean).forEach(n => names.add(n));
+  try {
+    const f = path.join(__dirname, "local-settings.json");
+    if (fs.existsSync(f)) {
+      const j = JSON.parse(fs.readFileSync(f, "utf8"));
+      (Array.isArray(j.speakerNames) ? j.speakerNames : []).forEach(n => { if (typeof n === "string" && n.trim()) names.add(n.trim()); });
+    }
+  } catch {}
+  return Array.from(names);
+}
+const SPEAKER_NAMES = loadSpeakerNames();
 let embeddingServiceSingleton = null;
 
 function loadLastProcessedTimestamp() {
@@ -110,7 +126,9 @@ function cleanContent(content) {
     .replace(/\[message_id:\s*om_[^\]]+\]\s*/gi, "")
     .replace(/^`?json\s*$/gim, "")
     .trim();
-  content = content.replace(/^\s*徐涛:\s*/, "").trim();
+  for (const name of SPEAKER_NAMES) {
+    content = content.replace(new RegExp("^\\s*" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[:：]\\s*"), "").trim();
+  }
   return content;
 }
 

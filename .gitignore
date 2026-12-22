@@ -22,3 +22,4 @@ __pycache__/
 consumers/openclaw-hook/hermes-seen/
 consumers/openclaw-hook/logs/
 consumers/openclaw-hook/last_processed_timestamp.json
+consumers/openclaw-hook/local-settings.json

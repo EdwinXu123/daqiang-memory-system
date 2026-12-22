@@ -36,7 +36,7 @@ $ launchctl list | grep -iE "daqiang|memory-hook"
 plist 的 `ProgramArguments[0]` 写死了绝对路径：
 
 ```
-/Users/edwin/.npm-global/bin/node        ← 已不存在
+~/.npm-global/bin/node        ← 已不存在
 ```
 
 系统现在的 node 是 `/opt/homebrew/bin/node`（v22.23.1）。绝对路径失效 → launchd 无法 exec → 78。
@@ -46,7 +46,7 @@ hook 那个 plist 用的就是 `/opt/homebrew/bin/node`，所以它一直活着�
 
 ```bash
 plutil -p ~/Library/LaunchAgents/com.daqiang.memory-dream.plist   # 看 ProgramArguments[0] / 工作目录 / 日志路径
-ls -la /Users/edwin/.npm-global/bin/node                          # 验证程序是否存在（No such file = 命中）
+ls -la ~/.npm-global/bin/node                          # 验证程序是否存在（No such file = 命中）
 launchctl list | grep daqiang                                     # 看退出码
 which -a node; node -v                                            # 取当前真实 node 路径
 ```

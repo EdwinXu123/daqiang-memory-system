@@ -9,7 +9,7 @@ const lancedb = require('@lancedb/lancedb');
 const fs = require('fs');
 const path = require('path');
 
-const DB = '/Users/edwin/Project/memory-system/data/raw_fragments_db.lance';
+const DB = path.join(__dirname, '..', 'data', 'raw_fragments_db.lance');
 const ALL = ['raw_fragments', 'refined_memory', 'archived_memory', 'fragment_signals',
   'session_summaries', 'profiles', 'events', 'resources', 'skills'];
 

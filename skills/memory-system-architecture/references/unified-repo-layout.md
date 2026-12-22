@@ -1,6 +1,6 @@
 # 统一仓库布局（核心库 + 两个消费端 + 三个 skill）
 
-`/Users/edwin/Project/memory-system` 现在是**唯一**的 git 仓库，三块代码 + skill + 部署定义都在里面。
+`~/Project/memory-system` 现在是**唯一**的 git 仓库，三块代码 + skill + 部署定义都在里面。
 2026-12-22 完成合并（hook 用 `-s ours` + `read-tree --prefix` 子树合并，历史保留在仓库里）。
 
 ## 目录
@@ -42,4 +42,4 @@ scripts/commit.sh "feat: 说明"
 
 - `~/.hermes/hermes-agent` 是另一个仓库，Hermes 升级可能重写 `~/.hermes/plugins/` 目录，升级后 `ls -la ~/.hermes/plugins/daqiang` 确认还是软链。
 - 插件目录里的 `.install-metadata.json` 在 `~/.hermes/plugins/` 上层（不在插件目录内），软链后 `hermes plugins remove daqiang` 可能把软链当成空目录删，先 `ls -la` 看清楚。
-- 用户级 LaunchAgent 里写的是 `/Users/edwin/.openclaw/workspace/hooks/save-fragment/handler.js`，经软链照常工作（实测 kickstart 后 SQLite 轮询正常启动）。
+- 用户级 LaunchAgent 里写的是 `~/.openclaw/workspace/hooks/save-fragment/handler.js`，经软链照常工作（实测 kickstart 后 SQLite 轮询正常启动）。

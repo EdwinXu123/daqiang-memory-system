@@ -22,7 +22,7 @@ const GATEWAY_TOKEN = process.env.OPENCLAW_GATEWAY_TOKEN || (() => {
     } catch {}
     return "";
 })();
-const FEISHU_TARGET = process.env.OPENCLAW_FEISHU_TARGET || "ou_f151193b45187b8848c29463def4ef78";
+const FEISHU_TARGET = process.env.OPENCLAW_FEISHU_TARGET || "";
 
 // 设置工作目录到项目根目录（确保路径正确）
 const projectRoot = path.join(__dirname, "..");

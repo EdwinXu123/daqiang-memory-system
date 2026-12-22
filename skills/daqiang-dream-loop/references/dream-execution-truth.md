@@ -10,7 +10,7 @@
 ## 铁证（2026-10-24 现场）
 
 `com.daqiang.memory-dream` 的 launchd 任务：退出码 78、`runs = 1`、`ProgramArguments[0]` 指向不存在的
-`/Users/edwin/.npm-global/bin/node`（该 bin 目录里只有 bun / pnpm / openclaw / gitnexus / hyperframes，**没有 node**）。
+`~/.npm-global/bin/node`（该 bin 目录里只有 bun / pnpm / openclaw / gitnexus / hyperframes，**没有 node**）。
 看上去死透了。
 
 但同时，`data/dream_events_*.csv` 里 `process_start` 记录：

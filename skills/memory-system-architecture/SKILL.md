@@ -249,7 +249,7 @@ OpenClaw v2026.10.7 起 session 不再写 `agents/<agent>/sessions/*.jsonl`（�
 
 判断 hook 是新版还是旧版：**看 `last_processed_timestamp.json` 的 key**
 - 新版：`"35bdf71c-0baa-..."`（纯 session_id）
-- 旧版：`"/Users/edwin/.openclaw/agents/main/sessions/35bdf71c-....jsonl"`（完整路径）
+- 旧版：`"~/.openclaw/agents/main/sessions/35bdf71c-....jsonl"`（完整路径）
 
 改造要点（已完成，改代码时照着这个改）：
 - 数据源：`SELECT session_id, MAX(created_at) FROM transcript_events GROUP BY session_id`
@@ -832,7 +832,7 @@ grep "Incoming POST /v1/chat/completions" ~/.omlx/logs/server.log | tail -3 | cu
 ## 定时触发真相（2026-10-24 核实）
 
 - Dream Loop **实际由大强的定时会话触发**：每天 03:00 有 openclaw session 执行 `node dist/cron-dream.js`，`data/dream_events_YYYYMMDD.csv` 每天都有 `process_start` 记录（实测 10/20–10/24 全部准点）。该 cron job 存在 `~/.openclaw/state/openclaw.sqlite` 的 `cron_jobs` 表（`job_json`：`name=记忆系统做梦整理`、`schedule.expr=0 3 * * *`、`tz=Asia/Shanghai`、`payload.kind=command`）；`~/.openclaw/cron/jobs.json` 只剩 `.migrated`/`.bak`，别翻它找 job。
-- `~/Library/LaunchAgents/com.daqiang.memory-dream.plist` 是**死配置**：ProgramArguments 指向 `/Users/edwin/.npm-global/bin/node`，该路径不存在（`.npm-global/bin/` 下只有 bun/pnpm/openclaw 等），launchd 记录 `runs = 1, last exit code = 78: EX_CONFIG`。已于 2026-10-24 改名为 `.plist.bak.deadref` 并 `launchctl bootout`。
+- `~/Library/LaunchAgents/com.daqiang.memory-dream.plist` 是**死配置**：ProgramArguments 指向 `~/.npm-global/bin/node`，该路径不存在（`.npm-global/bin/` 下只有 bun/pnpm/openclaw 等），launchd 记录 `runs = 1, last exit code = 78: EX_CONFIG`。已于 2026-10-24 改名为 `.plist.bak.deadref` 并 `launchctl bootout`。
 - **排查口诀**：判断 dream 有没有跑，看 `data/dream_events_YYYYMMDD.csv`，不要看 `data/cron.log`（8/16 之后就不写了）或 launchctl 状态。
 
 ## 运维与诊断 (Operations & Diagnostics)

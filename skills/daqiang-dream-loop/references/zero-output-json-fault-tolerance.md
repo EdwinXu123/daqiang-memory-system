@@ -43,7 +43,7 @@ dream_events CSV 里出现 `consolidate_summarize input=N → output=0` 且 `l2_
 park 后 `is_failed=true`，不会被自动重跑（防死循环）。要捞回来：
 
 ```js
-const { getMemorySystem } = require('/Users/edwin/Project/memory-system/dist');
+const { getMemorySystem } = require('~/Project/memory-system/dist');
 (async () => {
   const ms = await getMemorySystem();
   const all = await ms.fragments.getAll();

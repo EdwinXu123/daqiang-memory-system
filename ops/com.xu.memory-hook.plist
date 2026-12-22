@@ -7,14 +7,20 @@
     <key>ProgramArguments</key>
     <array>
         <string>/opt/homebrew/bin/node</string>
-        <string>/Users/edwin/.openclaw/workspace/hooks/save-fragment/handler.js</string>
+        <string>/Users/YOUR_USER/.openclaw/workspace/hooks/save-fragment/handler.js</string>
     </array>
     <key>WorkingDirectory</key>
-    <string>/Users/edwin/.openclaw/workspace/hooks/save-fragment</string>
+    <string>/Users/YOUR_USER/.openclaw/workspace/hooks/save-fragment</string>
     <key>StandardOutPath</key>
-    <string>/Users/edwin/.openclaw/logs/memory-hook.log</string>
+    <string>/Users/YOUR_USER/.openclaw/logs/memory-hook.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/edwin/.openclaw/logs/memory-hook.err.log</string>
+    <string>/Users/YOUR_USER/.openclaw/logs/memory-hook.err.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- 可选：把飞书显示名放这里，碎片内容会剥掉 "名字: " 前缀 -->
+        <key>MEMORY_SPEAKER_NAMES</key>
+        <string>YOUR_FEISHU_NAME</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

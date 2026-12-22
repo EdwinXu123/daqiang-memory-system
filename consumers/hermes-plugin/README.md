@@ -15,7 +15,7 @@ Hermes 接入自建「大强记忆系统」的插件。
 ## 数据源
 
 ```
-/Users/edwin/Project/memory-system/
+~/Project/memory-system/
 ├── DREAM_MEMORY.md          L1 热记忆（100 条，约 49KB）
 ├── data/raw_fragments_db.lance    L2/L3/L4 LanceDB 整库
 └── bin/ov.js                CLI：add / search / stats

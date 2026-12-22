@@ -36,7 +36,7 @@
 失效条目还在库里，清掉戳即可：
 
 ```js
-const { MemoryStore } = require("/Users/edwin/Project/memory-system/dist/data/memory-store");
+const { MemoryStore } = require("~/Project/memory-system/dist/data/memory-store");
 // 或在库上手写 update: where id = '<id>' → invalidAt = null
 ```
 

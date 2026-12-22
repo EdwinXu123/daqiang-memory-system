@@ -3,11 +3,13 @@
  * 运行方式: node backfill-sessions.js
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const MEMORY_SYSTEM_ROOT = '/Users/edwin/Project/memory-system';
-const sessionsDir = '/Users/edwin/.openclaw/agents/main/sessions';
+const MEMORY_SYSTEM_ROOT = process.env.MEMORY_SYSTEM_ROOT || path.join(os.homedir(), 'Project', 'memory-system');
+const sessionsDir = path.join(os.homedir(), '.openclaw', 'agents', 'main', 'sessions');
+const SPEAKER_NAMES = (process.env.MEMORY_SPEAKER_NAMES || '').split(',').map(s => s.trim()).filter(Boolean);
 
 async function backfill() {
   const { createMemorySystem } = require(path.join(MEMORY_SYSTEM_ROOT, 'dist', 'index.js'));
@@ -63,7 +65,7 @@ async function backfill() {
           .replace(/Sender.*?```\s*/gi, '')
           .replace(/\[message_id:.*?\]/gi, '')
           .trim();
-        content = content.replace(/^\s*徐涛:\s*/, '').trim();
+        for (const name of SPEAKER_NAMES) content = content.replace(new RegExp('^\\s*' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[:：]\\s*'), '').trim();
         if (content.length < 1) continue;
 
         const ts = p.message.timestamp ? new Date(p.message.timestamp).getTime() : Date.now();

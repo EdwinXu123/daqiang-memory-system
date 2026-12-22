@@ -32,7 +32,7 @@ metadata:
 
 ## 数据来源
 
-- **数据库**：`/Users/edwin/.openclaw/agents/main/agent/openclaw-agent.sqlite`（表 `transcript_events`）
+- **数据库**：`~/.openclaw/agents/main/agent/openclaw-agent.sqlite`（表 `transcript_events`）
 - **背景**：OpenClaw v2026.10.7 起 session 存储从 `sessions/*.jsonl` 换成 SQLite
 - **增量**：只处理 `timestamp > 上次处理时间` 的消息
 - **持久化**：`last_processed_timestamp.json`（重启后恢复）
@@ -85,7 +85,7 @@ metadata:
 
 ## 增量追踪
 
-- 文件：`/Users/edwin/.openclaw/workspace/hooks/save-fragment/last_processed_timestamp.json`
+- 文件：`~/.openclaw/workspace/hooks/save-fragment/last_processed_timestamp.json`
 - 格式：`{ "<sessionId>": timestamp }`
 - 旧版本用完整文件路径作 key，启动时自动迁移成 sessionId（迁移后会回写文件）
 - 重启后自动恢复，继续增量处理

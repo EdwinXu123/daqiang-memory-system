@@ -34,7 +34,7 @@
 | LaunchAgent | 程序 | 状态（2026-10-24 实测） |
 |-------------|------|------------------------|
 | `com.xu.memory-hook` | `/opt/homebrew/bin/node ~/.openclaw/workspace/hooks/save-fragment/handler.js` | KeepAlive，正常运行 |
-| `com.daqiang.memory-dream` | `/Users/edwin/.npm-global/bin/node .../dist/cron-dream.js` | **退出码 78，node 绝对路径已不存在** |
+| `com.daqiang.memory-dream` | `~/.npm-global/bin/node .../dist/cron-dream.js` | **退出码 78，node 绝对路径已不存在** |
 
 hook 侧除 OpenClaw sessions 外，还抓 Hermes：`hermes-backfill.mjs`、`hermes-post-llm-call.mjs`、`hermes-session-summary.mjs`，位点在 `last_processed_timestamp.json`（含 `hermes-backfill.checkpoint.json`）。
 

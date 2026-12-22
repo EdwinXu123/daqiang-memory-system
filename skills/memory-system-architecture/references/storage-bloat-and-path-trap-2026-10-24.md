@@ -267,7 +267,7 @@ data/archived_memory.lance/    80K  （版本停在 2026-06-07）
 |---|---|---|---|
 | 47 处 LanceDB 写操作无并发重试 | 全项目 | 多进程同时写可能丢写 | 实际冲突频率低，出事可重跑做梦 |
 | `close()` 不 flush memoryMD 防抖写 | `system.ts:close()` / `memory-md.ts:374` | 退出时丢最后一笔 L1 | L1 只是 L2 视图，下次启动自动重建 |
-| `skill-extractor.ts` 死代码 + 硬编码 `/Users/edwin/Project/memory-system/skills` | `src/dreaming/skill-extractor.ts:42` | 无害但误导（该目录早不存在） | 无人调用，删不删都行 |
+| `skill-extractor.ts` 死代码 + 硬编码 `~/Project/memory-system/skills` | `src/dreaming/skill-extractor.ts:42` | 无害但误导（该目录早不存在） | 无人调用，删不删都行 |
 | 召回信号 fire-and-forget | `system.ts:426/435/443` | 可能丢一次 recallCount | 影响极小 |
 | 双触发器（进程内 cron + 大强会话） | `config.dreaming.scheduledMode=on` | 潜在重复触发 | 有 `.dream_process.lock` 兜底 |
 | `traceable-retrieval.ts:122` TODO | trace 缓存未实现 | 无 | 功能未启用 |

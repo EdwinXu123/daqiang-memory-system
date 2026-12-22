@@ -15,7 +15,7 @@
 | 4 | L2 反复出现「无法提炼有效内容」「No information to extract」记忆，删了又长 | `promoteFragmentFromLayer4()` 无质量校验，把模型拒绝提炼的回复当记忆写库 | 新增 `REFUSAL_PATTERN` + 失败 `markFailed()` + `hybrid.ts` 补 `isFailed` 字段 | 日志出现「路B 跳过晋级」，垃圾归零 |
 | 5 | L2/L3 大量记忆内容是裸 JSON（`{"core_info": "..."}`） | 写入端不解析模型输出的 JSON 外壳 | 新增导出函数 `unwrapJsonText()`（`system.ts`），在 `promoteFragmentFromLayer4()` 和 `restoreFromLayer3()` 两处剥壳 | 12 单元用例全过；剥壳日志实测生效 |
 | 6 | 清完 L2 壳，搜索后壳又回来 | `restoreFromLayer3()` 原样搬运归档 content，而 `archived_memory` 里存着 81 条壳 | 同上，回流时也剥壳 + 清洗归档层 | L3 壳 81 → 11，L2 壳 170 → 7，不再回涨 |
-| 7 | LaunchAgent `com.daqiang.memory-dream` 是死配置 | ProgramArguments 指向不存在的 `/Users/edwin/.npm-global/bin/node`（该 bin 下只有 bun/pnpm/openclaw），`runs=1, exit=78` | 改名 `.plist.bak.deadref` + `launchctl bootout` | `launchctl list` 已无该项 |
+| 7 | LaunchAgent `com.daqiang.memory-dream` 是死配置 | ProgramArguments 指向不存在的 `~/.npm-global/bin/node`（该 bin 下只有 bun/pnpm/openclaw），`runs=1, exit=78` | 改名 `.plist.bak.deadref` + `launchctl bootout` | `launchctl list` 已无该项 |
 | 8 | `~/.openclaw/workspace/skills/daqiang-memory` 断链 | 软链指向的 `Project/memory-system/skills/` 8/11 已被归档 | 删软链，知识并入 `memory-system-architecture` skill | — |
 
 **累计清洗 236 个 JSON 壳**（L2 160+3+3，L3 70），备份在 `data/json_shell_backup_*.json`、`data/*_junk_backup_*.json`。
@@ -73,7 +73,7 @@ node scripts/test-unwrap-json.js                   # 剥壳函数 12 单元用�
 
 ### 🟢 P6 — skill-extractor.ts 是死代码
 
-335 行，全项目**无任何调用点**。内里硬编码 `outputDir: "/Users/edwin/Project/memory-system/skills"`（该目录已不存在），靠 `:314` 的 `mkdirSync` 自建。死代码本身无害但会误导排查——曾让人误以为 skills 目录是它删的。
+335 行，全项目**无任何调用点**。内里硬编码 `outputDir: "~/Project/memory-system/skills"`（该目录已不存在），靠 `:314` 的 `mkdirSync` 自建。死代码本身无害但会误导排查——曾让人误以为 skills 目录是它删的。
 
 ### 🟢 P7 — 召回信号 fire-and-forget
 

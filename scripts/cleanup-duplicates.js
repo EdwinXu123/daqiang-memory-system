@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { normalizeForCompare } = require('../dist/utils/content-normalize.js');
 
-const DB = '/Users/edwin/Project/memory-system/data/raw_fragments_db.lance';
+const DB = path.join(__dirname, '..', 'data', 'raw_fragments_db.lance');
 const APPLY = process.argv.includes('--apply');
 
 /** 两条已归一化内容是否重复（避免重复归一化开销） */

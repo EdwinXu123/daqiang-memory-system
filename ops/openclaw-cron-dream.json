@@ -2,7 +2,7 @@
   "id": "9b9e4b0e-d2bc-4e7c-be55-b8d4f72b38c0",
   "owner": {
     "agentId": "main",
-    "sessionKey": "agent:main:feishu:main:direct:ou_f151193b45187b8848c29463def4ef78",
+    "sessionKey": "agent:main:feishu:main:direct:<YOUR_FEISHU_OPEN_ID>",
     "accountId": "main"
   },
   "name": "记忆系统做梦整理",
@@ -22,18 +22,18 @@
     "argv": [
       "sh",
       "-lc",
-      "cd /Users/edwin/Project/memory-system && set -a && . ./.env.dream && set +a && node --max-old-space-size=4096 dist/cron-dream.js 2>&1 | tail -20"
+      "cd /Users/YOUR_USER/Project/memory-system && set -a && . ./.env.dream && set +a && node --max-old-space-size=4096 dist/cron-dream.js 2>&1 | tail -20"
     ],
     "noOutputTimeoutSeconds": 3600
   },
   "delivery": {
     "mode": "none",
     "channel": "feishu",
-    "to": "user:ou_f151193b45187b8848c29463def4ef78"
+    "to": "user:<YOUR_FEISHU_OPEN_ID>"
   },
   "failureAlert": {
     "channel": "feishu",
-    "to": "user:ou_f151193b45187b8848c29463def4ef78"
+    "to": "user:<YOUR_FEISHU_OPEN_ID>"
   },
   "state": {}
 }

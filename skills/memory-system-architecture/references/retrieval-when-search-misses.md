@@ -24,8 +24,8 @@ L4 是原始对话，比 L2 摘要接近真相得多。直接用 LanceDB 查，�
 
 ```js
 // /tmp/q.mjs —— 用项目自己的 node_modules 路径
-import * as lancedb from '/Users/edwin/Project/memory-system/node_modules/@lancedb/lancedb/dist/index.js';
-const db = await lancedb.connect('/Users/edwin/Project/memory-system/data/raw_fragments_db.lance');
+import * as lancedb from '~/Project/memory-system/node_modules/@lancedb/lancedb/dist/index.js';
+const db = await lancedb.connect('~/Project/memory-system/data/raw_fragments_db.lance');
 const t = await db.openTable('raw_fragments');
 const rows = await t.query().where("content LIKE '%关键词%'").limit(50).toArray();
 for (const r of rows) {

@@ -1,7 +1,7 @@
 """Daqiang memory provider — bridges Hermes to the self-hosted 大强 memory system.
 
 四层存储（L1 DREAM_MEMORY.md / L2 refined / L3 archived / L4 fragments），
-数据在 /Users/edwin/Project/memory-system，与大强（OpenClaw）共用同一份库。
+数据在 MEMORY_SYSTEM_ROOT（默认 ~/Project/memory-system），与大强（OpenClaw）共用同一份库。
 
 设计取舍：
 - ``prefetch`` 直读 L1 文件（毫秒级），不走 CLI。CLI 每次启动都要初始化整个 LanceDB
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -25,7 +26,7 @@ from agent.memory_provider import MemoryProvider, RecallStatus
 
 logger = logging.getLogger(__name__)
 
-MEMORY_ROOT = Path("/Users/edwin/Project/memory-system")
+MEMORY_ROOT = Path(os.environ.get("MEMORY_SYSTEM_ROOT") or Path.home() / "Project" / "memory-system")
 DREAM_MD = MEMORY_ROOT / "DREAM_MEMORY.md"
 CLI_JS = MEMORY_ROOT / "bin" / "ov.js"
 

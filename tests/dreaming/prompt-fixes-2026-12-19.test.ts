@@ -89,7 +89,7 @@ describe("摘要长度校验", () => {
     const svc = new DreamingService(llm as any);
 
     const out: Memory[] = await (svc as any).generateSummaries([
-      mem({ id: "m1", content: "大哥要求把备份脚本放到 /Users/edwin/Project/bin 目录下并加执行权限" }),
+      mem({ id: "m1", content: "大哥要求把备份脚本放到 ~/Project/bin 目录下并加执行权限" }),
     ]);
 
     expect(out[0].abstract!.length).toBeLessThanOrEqual(30);

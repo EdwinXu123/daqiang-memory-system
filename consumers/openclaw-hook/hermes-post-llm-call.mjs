@@ -11,12 +11,14 @@
 
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
-const require = createRequire("/Users/edwin/Project/memory-system/");
-const { getMemorySystem } = require("/Users/edwin/Project/memory-system/dist/index.js");
+const MEMORY_SYSTEM_ROOT = process.env.MEMORY_SYSTEM_ROOT || path.join(os.homedir(), "Project", "memory-system");
+const require = createRequire(MEMORY_SYSTEM_ROOT + "/");
+const { getMemorySystem } = require(path.join(MEMORY_SYSTEM_ROOT, "dist", "index.js"));
 
-const SEEN_DIR = "/Users/edwin/.openclaw/workspace/hooks/save-fragment/hermes-seen";
+const SEEN_DIR = process.env.HERMES_SEEN_DIR || path.join(os.homedir(), ".openclaw", "workspace", "hooks", "save-fragment", "hermes-seen");
 const INTERNAL_MARK = "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>";
 
 function log(msg) {

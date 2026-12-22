@@ -3,14 +3,14 @@
  * 只在 data/raw_fragments_db.lance 的副本上跑，不碰真库。
  * 用法: node scripts/smoke-db-copy.js <副本路径>
  */
-const ROOT = "/Users/edwin/Project/memory-system/dist";
+const ROOT = require("path").join(__dirname, "..", "dist");
 const { LanceDBClient, FragmentStore, MemoryStore, ArchiveStore, EventStore, ProfileStore } = require(ROOT + "/index.js");
 const { ResourceStore } = require(ROOT + "/data/resource-store.js");
 const { SkillStore } = require(ROOT + "/data/skill-store.js");
 const { FragmentSignalStore } = require(ROOT + "/data/fragment-signals.js");
 
 const DB = process.argv[2];
-const PROD = "/Users/edwin/Project/memory-system/data/raw_fragments_db.lance";
+const PROD = require("path").join(__dirname, "..", "data", "raw_fragments_db.lance");
 if (!DB || require("path").resolve(DB) === PROD) {
   console.error("用法: node scripts/smoke-db-copy.js <真库副本路径>（禁止直接指向真库）");
   process.exit(1);

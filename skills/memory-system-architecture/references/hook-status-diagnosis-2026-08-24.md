@@ -47,16 +47,16 @@ refined_memory: 104 条
   <key>ProgramArguments</key>
   <array>
     <string>/opt/homebrew/bin/node</string>
-    <string>/Users/edwin/.openclaw/workspace/hooks/save-fragment/handler.js</string>
+    <string>~/.openclaw/workspace/hooks/save-fragment/handler.js</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/Users/edwin/Library/Logs/openclaw/save-fragment.log</string>
+  <string>~/Library/Logs/openclaw/save-fragment.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/edwin/Library/Logs/openclaw/save-fragment.error.log</string>
+  <string>~/Library/Logs/openclaw/save-fragment.error.log</string>
 </dict>
 </plist>
 ```

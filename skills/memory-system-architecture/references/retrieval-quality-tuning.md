@@ -281,7 +281,7 @@ function tokenize(text: string): string[] {
 ### 做法
 
 1. **抽标识符**：从干净查询（`rewritten.semantic`）里取 `[A-Za-z0-9][A-Za-z0-9._:\/?=+@-]*`，只保留「长度 ≥ 4 且带数字或分隔符」的串。普通英文单词（OpenClaw、Puppeteer）不算，交给正常检索。
-2. **路径补末段**：原文常只写项目名，`/Users/edwin/Project/hindsight` 要再拿 `hindsight` 找一次。
+2. **路径补末段**：原文常只写项目名，`~/Project/hindsight` 要再拿 `hindsight` 找一次。
 3. **L4 子串查**：`fragmentStore.searchByKeywords(tokens, limit)`（内部已是 LIKE + 转义），结果转成 Memory 并打 `exactMatch: true`、`layer: 4`。
 4. **并进候选池**：与 L4 兜底结果一起 `mergeWithFallback`，再重排。
 
