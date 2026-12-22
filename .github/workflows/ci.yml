@@ -37,7 +37,8 @@ jobs:
           } 2>&1 | tee ci.log
 
       - name: Push CI log to ci-logs branch
-        if: always()
+        if: always() && github.event_name == 'push'
+        # fork 来的 PR 只有只读 token，推不了日志；只在 push 到本仓库时推
         shell: bash
         run: |
           git config user.email "ci@users.noreply.github.com"
