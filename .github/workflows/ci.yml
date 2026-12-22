@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -18,25 +21,28 @@ jobs:
           node-version: '24'
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Type check
-        run: npx tsc --noEmit
-
-      - name: Build
-        run: npm run build
-
-      - name: Run tests
-        run: npm test
-        env:
-          CI: true
-
-      - name: Syntax check OpenClaw hook
+      - name: Run checks
+        shell: bash
         run: |
-          for f in consumers/openclaw-hook/*.js consumers/openclaw-hook/*.mjs; do
-            node --check "$f"
-          done
+          set -o pipefail
+          {
+            echo "=== env ==="; node -v; npm -v; uname -a
+            echo "=== npm ci ==="; npm ci
+            echo "=== tsc ==="; npx tsc --noEmit
+            echo "=== build ==="; npm run build
+            echo "=== test ==="; CI=true npm test
+            echo "=== hook syntax ==="; for f in consumers/openclaw-hook/*.js consumers/openclaw-hook/*.mjs; do node --check "$f"; done
+            echo "=== py_compile ==="; python3 -m py_compile consumers/hermes-plugin/__init__.py
+            echo "=== ALL OK ==="
+          } 2>&1 | tee ci.log
 
-      - name: Compile Hermes plugin
-        run: python3 -m py_compile consumers/hermes-plugin/__init__.py
+      - name: Push failure log to ci-logs branch
+        if: failure()
+        shell: bash
+        run: |
+          git config user.email "ci@users.noreply.github.com"
+          git config user.name "ci"
+          git checkout --orphan ci-logs
+          git add -f ci.log
+          git commit -m "ci log run ${{ github.run_id }} (${GITHUB_SHA:0:7})"
+          git push -f origin ci-logs
