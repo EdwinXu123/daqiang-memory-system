@@ -1,9 +1,9 @@
-const { getMemorySystem } = require('./dist');
+const { getMemorySystem } = require('../dist');
 const path = require('path');
 
 (async () => {
   // 先删 checkpoint 文件
-  const cpFile = path.join(__dirname, 'data', '.dream_checkpoint');
+  const cpFile = path.join(__dirname, '..', 'data', '.dream_checkpoint');
   try { require('fs').unlinkSync(cpFile); console.log('删checkpoint:', cpFile); } catch(e) {}
   
   const ms = await getMemorySystem();

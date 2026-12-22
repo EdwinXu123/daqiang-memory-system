@@ -1,7 +1,7 @@
 /**
  * 召回信号分析报告 CLI
  *
- * 用法：node signal-report.js
+ * 用法：node scripts/signal-report.js
  *
  * 输出：
  * - 🔥 热门记忆（被召回次数 Top 5）
@@ -9,7 +9,7 @@
  * - 📈 高频搜索话题
  */
 
-const { getMemorySystem } = require("./dist");
+const { getMemorySystem } = require("../dist");
 
 (async () => {
   const ms = await getMemorySystem();

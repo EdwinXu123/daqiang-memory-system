@@ -120,7 +120,7 @@ export class DreamLoop {
    * 支持断点续传：崩溃后可从上次位置恢复
    *
    * @param force 跳过定时检查，强制执行
-   * @param startTimestamp 强制起始时间戳（用于 force-dream.js 强制从指定位置重跑）。
+   * @param startTimestamp 强制起始时间戳（用于 scripts/force-dream.js 强制从指定位置重跑）。
    *                       传入具体数值时优先于此参数，忽略 checkpoint；
    *                       不传（undefined）时使用 checkpoint，实现断点续传。
    */
@@ -150,7 +150,7 @@ export class DreamLoop {
     let totalProcessed = 0;
 
     if (startTimestamp != null) {
-      // 强制起始：force-dream.js 场景，忽略 checkpoint，从头/从指定位置开始
+      // 强制起始：scripts/force-dream.js 场景，忽略 checkpoint，从头/从指定位置开始
       lastProcessedTimestamp = startTimestamp;
       console.log(`[DreamLoop] 强制起始模式，忽略 checkpoint，startTimestamp=${startTimestamp}`);
     } else if (checkpoint) {

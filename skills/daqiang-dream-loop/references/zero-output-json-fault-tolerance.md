@@ -54,7 +54,7 @@ const { getMemorySystem } = require('~/Project/memory-system/dist');
 })();
 ```
 
-然后 `cd ~/Project/memory-system && node force-dream.js` 重跑。
+然后 `cd ~/Project/memory-system && node scripts/force-dream.js` 重跑。
 
 ## 手工核账
 

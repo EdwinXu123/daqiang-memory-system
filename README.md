@@ -1,5 +1,7 @@
 # memory-system
 
+[![CI](https://github.com/EdwinXu123/daqiang-memory-system/actions/workflows/ci.yml/badge.svg)](https://github.com/EdwinXu123/daqiang-memory-system/actions/workflows/ci.yml)
+
 外挂式、可自托管的 **Agent 长期记忆系统**：把 OpenClaw / Hermes 这类 AI 助手对话里的碎片自动采集下来，每晚做一次「做梦」整理（去重、合并、冲突检测、评分、分层），检索时按 4 层逐级回退。
 
 - **完全外挂**：不改宿主 Agent 的代码，只通过 hook / 插件接入
@@ -110,8 +112,10 @@ OPENCLAW_FEISHU_TARGET=
 ## 贡献
 
 1. Fork → 新建分支 → 改代码/补测试
-2. 开 PR，等 CI 绿
+2. 开 PR，等 CI 绿（`main` 开了分支保护，PR 必须过 `check`）
 3. 维护者 review 后合并
+
+详细步骤和代码约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 欢迎 PR：检索质量调优、dream 提示词改进、更多宿主适配（其他 Agent 框架/CLI）、文档。
 

@@ -9,7 +9,8 @@ const {
   Schema, Field, Utf8, Int64, Bool, List, FixedSizeList, Float32, tableFromArrays,
 } = require("apache-arrow");
 
-const DB = "./data/raw_fragments_db.lance";
+const path = require("path");
+const DB = path.join(__dirname, "..", "data", "raw_fragments_db.lance");
 const FIELDS = [
   new Field("id", new Utf8(), false),
   new Field("content", new Utf8(), false),
