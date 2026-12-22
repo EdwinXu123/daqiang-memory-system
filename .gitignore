@@ -7,6 +7,7 @@ coverage/
 *.log
 *.csv
 *.lance
+*.tsbuildinfo
 .DS_Store
 DREAM_MEMORY.md
 .env
