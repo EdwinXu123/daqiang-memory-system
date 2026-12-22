@@ -25,7 +25,11 @@
 cd ~/Project/memory-system
 scripts/commit.sh "feat: 说明"
 ```
-脚本干的事：同步 OpenClaw skill 副本 → `tsc --noEmit` → `node --check` hook 三个 js → `py_compile` 插件 → `git add -A` → 改了 `src/` 就顺手 `npm run build`（`dist/` 不入库但运行中读 dist）→ 提交。
+脚本干的事：同步 OpenClaw skill 副本 → `tsc --noEmit` → `node --check` hook 三个 js → `py_compile` 插件 → `git add -A` → 改了 `src/` 就顺手 `npm run build`（`dist/` 不入库但运行中读 dist）→ 提交 → 推送到 GitHub 私有仓库（失败只警告，本地提交不受影响）。
+
+远端：`git@github.com:EdwinXu123/daqiang-memory-system.git`（私有）。
+
+首次推送用的 SSH key：`~/.ssh/github_memory`（公钥备注 `daqiang-memory@mac-mini`，已写进 `~/.ssh/config` 的 `Host github.com` 段，IdentitiesOnly）。
 
 不入库：`data/`、`dist/`、`node_modules/`、`DREAM_MEMORY.md`、`.env*`、运行态（`hermes-seen/`、`logs/`、`last_processed_timestamp.json`）、`*.bak*`、`__pycache__/`。
 

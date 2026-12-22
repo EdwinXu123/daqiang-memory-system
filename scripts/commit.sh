@@ -53,3 +53,12 @@ fi
 git status --short
 git commit -q -m "$MSG"
 echo "已提交: $(git log --oneline -1)"
+
+# 推送到 GitHub 私有仓库备份（失败不影响本地提交）
+if git remote get-url origin >/dev/null 2>&1; then
+  if git push -q origin HEAD 2>/dev/null; then
+    echo "已推送: origin/$(git branch --show-current)"
+  else
+    echo "⚠️  推送失败（本地提交已完成），联网后手动 git push 即可"
+  fi
+fi
